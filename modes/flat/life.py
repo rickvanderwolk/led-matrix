@@ -9,6 +9,8 @@ Everything follows from the seed and the calendar, so every restart arrives at t
 import random
 from datetime import date, timedelta
 
+from fate import salt
+
 BUILT = date(1974, 3, 1)
 
 # Rooms behind the street-side windows, by the number of windows a flat has. Kitchens,
@@ -54,7 +56,7 @@ class Person:
         # Traits that stay with someone for life
         self.chrono = rng.gauss(0, 35)  # minutes: early bird (<0) or night owl (>0)
         self.punctual = rng.gauss(0, 8)  # always a little early or late
-        self.sleep_need = rng.gauss(8 * 60, 30)
+        self.sleep_need = rng.gauss(7 * 60 + 20, 30)
         self.social = rng.random()  # how often they go out or have people over
         self.tv = rng.random()  # how much they like TV
         self.screens = rng.random()  # laptop, phone, games
@@ -64,6 +66,8 @@ class Person:
         self.seed = rng.randrange(1 << 30)
         self.hobby = None  # (weekday, start minute, end minute, what) once they're old enough
         self.child_of_household = age_on(born, today) < 18  # grows up here and leaves home one day
+        # How someone is doing, carried from day to day (see days.update_minds)
+        self.mind = {"debt": 0.0, "social": 0.5, "stress": 0.2, "recovering": 0}
         self.job = None
         self.assign_job(rng, today)
         self.maybe_hobby(rng, today)
@@ -163,6 +167,7 @@ class Household:
         self.flat = flat
         self.since = since
         self.kind = kind  # family, couple, single, shared, elderly...
+        unique_names(rng, members)
         self.seed = rng.randrange(1 << 30)
         oldest = max(m.age(since) for m in members)
         young = oldest < 35
@@ -210,6 +215,17 @@ class Flat:
         self.vacancy = None  # while empty: {"since", "reason", "clearing", "renovation", "moving_in"}
 
 
+def unique_names(rng, members):
+    """Two people called Kees in one home would be confusing in the journal."""
+    taken = set()
+    for m in members:
+        decade = max(k for k in NAMES if k <= m.born.year)
+        options = [n for n in NAMES[decade].split() if n not in taken]
+        if m.name in taken and options:
+            m.name = rng.choice(options)
+        taken.add(m.name)
+
+
 def mix_warmth(t):
     """Lamp color from very warm (0) to neutral white (1)."""
     t = max(0.0, min(1.0, t))
@@ -255,6 +271,9 @@ class Building:
         self.pending = []  # (date, order, action, args) events of this month still to come
         self.events = []  # (date, flat label, text) for the journal
         self.events_seen = 0
+        self.friends = {}  # household id -> ids of befriended households in the building
+        self.family = []  # (parents' household id, child's household id): a grown-up child living here too
+        self.minds_day = None  # the last day whose plans have been taken into everyone's mind
 
     def _ground_floor(self, widths):
         """Swap one window of the widest flat for the entrance, in the middle of the building."""
@@ -300,7 +319,7 @@ class Building:
 
     def _plan_month(self, month):
         """Decide what happens to everyone this month, at random days in it."""
-        rng = random.Random(f"{self.seed}-{month.isoformat()}")
+        rng = random.Random(f"{self.seed}-{month.isoformat()}{salt(month)}")
         days_in_month = ((date(month.year + month.month // 12, month.month % 12 + 1, 1)) - month).days
 
         def some_day():
@@ -312,6 +331,7 @@ class Building:
                 self._schedule(BUILT + timedelta(days=rng.randrange(120)), self._move_in, flat, "first")
             return
 
+        self._befriend(rng, month)
         for flat in self.flats:
             h = flat.household
             if h is None:
@@ -383,23 +403,88 @@ class Building:
                 if rng.random() < per_month(rate):
                     self._schedule(some_day(), self._birth, flat)
 
+    def _befriend(self, rng, month):
+        """Neighbours sometimes become friends: more likely close by and of a similar age."""
+        flats = [f for f in self.flats if f.household]
+        for a in flats:
+            for b in flats:
+                if a.label >= b.label:
+                    continue
+                ha, hb = a.household, b.household
+                if hb.id in self.friends.get(ha.id, ()):
+                    continue
+                if len(self.friends.get(ha.id, ())) >= 3 or len(self.friends.get(hb.id, ())) >= 3:
+                    continue
+                near = abs(a.floor - b.floor) <= 1 and (a.floor != b.floor or abs(a.windows[0] - b.windows[0]) <= 4)
+                age_a = max(m.age(month) for m in ha.members)
+                age_b = max(m.age(month) for m in hb.members)
+                chance = (0.012 if near else 0.002) * (1.0 if abs(age_a - age_b) <= 15 else 0.3)
+                if rng.random() < chance:
+                    self.friends.setdefault(ha.id, set()).add(hb.id)
+                    self.friends.setdefault(hb.id, set()).add(ha.id)
+
+    def household_by_id(self, hid):
+        for f in self.flats:
+            if f.household and f.household.id == hid:
+                return f.household
+        return None
+
+    def friends_of(self, h):
+        return [x for x in (self.household_by_id(i) for i in self.friends.get(h.id, ())) if x]
+
+    def family_of(self, h):
+        """Households in the building that are family: (household, 'parents' or 'child')."""
+        out = []
+        for parents, child in self.family:
+            if parents == h.id and self.household_by_id(child):
+                out.append((self.household_by_id(child), "child"))
+            elif child == h.id and self.household_by_id(parents):
+                out.append((self.household_by_id(parents), "parents"))
+        return out
+
+    def _free_flat(self, day, size_max=2):
+        """An empty flat nobody has been promised yet, for someone leaving a home in this building."""
+        for f in self.flats:
+            v = f.vacancy
+            if v and not v.get("reserved") and f.size <= size_max and v["moving_in"] > day:
+                return f
+        return None
+
+    def _forget(self, hid):
+        for other in self.friends.pop(hid, set()):
+            self.friends.get(other, set()).discard(hid)
+        self.family = [(a, b) for a, b in self.family if hid not in (a, b)]
+
     # What happens
 
     def _move_in(self, day, flat, why):
-        rng = random.Random(f"{self.seed}-move-in-{flat.label}-{day.isoformat()}")
-        h = self._new_household(rng, flat, day, first=(why == "first"))
+        rng = random.Random(f"{self.seed}-move-in-{flat.label}-{day.isoformat()}{salt(day)}")
+        reserved = (flat.vacancy or {}).get("reserved")
+        if reserved:
+            person, from_id, relation = reserved
+            person.child_of_household = False
+            h = Household(self, rng, [person], flat, day, "single")
+            if relation == "child":
+                self.family.append((from_id, h.id))
+            origin = next((f.label for f in self.flats if f.household and f.household.id == from_id), None)
+            where = f", from {origin}" if origin else ""
+            self.log(day, flat, f"moving in: {h.describe(day)}{where}")
+        else:
+            h = self._new_household(rng, flat, day, first=(why == "first"))
+            self.log(day, flat, f"moving in: {h.describe(day)}")
         flat.household = h
         flat.moved_in = day
         flat.vacancy = None
-        self.log(day, flat, f"moving in: {h.describe(day)}")
 
     def _vacate(self, day, flat, reason):
         """The flat is empty: cleared out (after a death or a move to care), renovated, viewed, let."""
-        rng = random.Random(f"{self.seed}-vacant-{flat.label}-{day.isoformat()}")
+        rng = random.Random(f"{self.seed}-vacant-{flat.label}-{day.isoformat()}{salt(day)}")
         clearing = day + timedelta(days=rng.randint(14, 40)) if reason in ("death", "care") else day
         renovation = clearing + timedelta(days=rng.randint(10, 35))
         moving_in = renovation + timedelta(days=rng.randint(10, 50))
         moving_in += timedelta(days=(5 - moving_in.weekday()) % 7 if rng.random() < 0.5 else 0)  # often a Saturday
+        if flat.household:
+            self._forget(flat.household.id)
         flat.household = None
         flat.vacancy = {"since": day, "reason": reason, "clearing": clearing, "renovation": renovation,
                         "moving_in": moving_in, "seed": rng.randrange(1 << 30)}
@@ -435,7 +520,13 @@ class Building:
         if h is None or person not in h.members:
             return
         h.members.remove(person)
-        self.log(day, flat, f"{person.name} ({person.age(day)}) leaves home")
+        rng = random.Random(f"{self.seed}-leaves-{person.id}-{day.isoformat()}{salt(day)}")
+        home = self._free_flat(day, size_max=2) if rng.random() < 0.3 else None
+        if home:
+            home.vacancy["reserved"] = (person, h.id, "child")
+            self.log(day, flat, f"{person.name} ({person.age(day)}) leaves home, and will move into {home.label}")
+        else:
+            self.log(day, flat, f"{person.name} ({person.age(day)}) leaves home")
         if not any(m.child_of_household for m in h.members):
             h.kind = "couple" if len(h.heads()) == 2 else "single"
 
@@ -443,14 +534,14 @@ class Building:
         h = flat.household
         if h is None or person not in h.members:
             return
-        rng = random.Random(f"{self.seed}-job-{person.id}-{day.isoformat()}")
+        rng = random.Random(f"{self.seed}-job-{person.id}-{day.isoformat()}{salt(day)}")
         old = person.job
         person.assign_job(rng, day)
         if person.job != old and person.age(day) >= 18:
             self.log(day, flat, f"{person.name} ({person.age(day)}): {old} -> {person.job}")
 
     def _hobby(self, day, flat, person):
-        rng = random.Random(f"{self.seed}-hobby-{person.id}-{day.isoformat()}")
+        rng = random.Random(f"{self.seed}-hobby-{person.id}-{day.isoformat()}{salt(day)}")
         person.maybe_hobby(rng, day)
 
     def _stop_hobby(self, day, flat, person):
@@ -461,11 +552,12 @@ class Building:
         heads = h.heads() if h else []
         if len(heads) != 1:
             return
-        rng = random.Random(f"{self.seed}-partner-{flat.label}-{day.isoformat()}")
+        rng = random.Random(f"{self.seed}-partner-{flat.label}-{day.isoformat()}{salt(day)}")
         other = heads[0]
         born = other.born + timedelta(days=int(rng.gauss(0, 4) * 365))
         partner = Person(self, rng, born, day)
         h.members.append(partner)
+        unique_names(rng, h.members)
         h.kind = "family" if h.children(day) else "couple"
         self.log(day, flat, f"{partner.describe(day)} moves in with {other.name}")
 
@@ -474,20 +566,26 @@ class Building:
         heads = h.heads() if h else []
         if len(heads) != 2:
             return
-        rng = random.Random(f"{self.seed}-split-{flat.label}-{day.isoformat()}")
+        rng = random.Random(f"{self.seed}-split-{flat.label}-{day.isoformat()}{salt(day)}")
         leaving = rng.choice(heads)
         staying = heads[0] if leaving is heads[1] else heads[1]
         h.members.remove(leaving)
         h.kind = "single parent" if any(m.child_of_household for m in h.members) else "single"
-        self.log(day, flat, f"{leaving.name} and {staying.name} split up; {leaving.name} moves out")
+        home = self._free_flat(day, size_max=2) if rng.random() < 0.2 else None
+        if home:
+            home.vacancy["reserved"] = (leaving, h.id, "ex")
+            self.log(day, flat, f"{leaving.name} and {staying.name} split up; {leaving.name} will move into {home.label}")
+        else:
+            self.log(day, flat, f"{leaving.name} and {staying.name} split up; {leaving.name} moves out")
 
     def _birth(self, day, flat):
         h = flat.household
         if h is None:
             return
-        rng = random.Random(f"{self.seed}-birth-{flat.label}-{day.isoformat()}")
+        rng = random.Random(f"{self.seed}-birth-{flat.label}-{day.isoformat()}{salt(day)}")
         baby = Person(self, rng, day, day)
         h.members.append(baby)
+        unique_names(rng, h.members)
         h.kind = "family"
         self.log(day, flat, f"{baby.name} is born")
 

@@ -15,6 +15,7 @@ import random
 from datetime import timedelta
 
 import nl
+from fate import salt
 
 START = 4 * 60
 END = START + 24 * 60
@@ -51,9 +52,9 @@ _vacation_cache = {}
 
 
 def _vacations(h, year):
-    key = (h.id, year)
+    key = (h.id, year, salt(nl.date(year, 1, 1)))
     if key not in _vacation_cache:
-        rng = rng_for(h.vacation_seed, year)
+        rng = rng_for(h.vacation_seed, year, salt(nl.date(year, 1, 1)))
         trips = []
         has_school_kids = any(4 <= m.age(nl.date(year, 7, 1)) < 18 for m in h.members)
         oldest = max(m.age(nl.date(year, 7, 1)) for m in h.members)
@@ -83,7 +84,7 @@ def sick(p, day):
     rate = (0.004 + 0.008 * (1 - p.health)) * (1.8 if winter else 1.0) * (2.0 if p.age(day) < 6 else 1.0)
     for back in range(6):
         start = day - timedelta(days=back)
-        rng = rng_for(p.seed, "sick", start.toordinal())
+        rng = rng_for(p.seed, "sick", start.toordinal(), salt(start))
         if rng.random() < rate and rng.randint(1, 6) > back:
             return True
     return False
@@ -101,8 +102,17 @@ class Skeleton:
         self.night_shift_before = False
 
 
+def busy_week(p, day):
+    """Now and then a week with deadlines and overtime."""
+    if p.job not in ("office", "technical", "teacher", "freelance", "care"):
+        return False
+    monday = day - timedelta(days=day.weekday())
+    return rng_for(p.seed, "busy", monday.toordinal(), salt(monday)).random() < 0.1
+
+
 def work_block(p, day, rng, ctx):
     """When someone is out for work or school today, or works at home: (leave, back, reason, note)."""
+    extra = ""
     wd = day.weekday()
     holiday = ctx["holiday"]
     job = p.job
@@ -164,6 +174,9 @@ def work_block(p, day, rng, ctx):
             return None
         start = p.start + rng.gauss(0, 10) + p.punctual
         end = start + p.hours + rng.gauss(0, 20) - (40 if wd == 4 else 0)
+        if busy_week(p, day) and wd < 4:
+            end += rng.uniform(40, 120)
+            extra = "overtime, a busy week"
         if wd in p.home_days:
             return ("home", start, end)
         reason = "work"
@@ -171,7 +184,7 @@ def work_block(p, day, rng, ctx):
     mode, minutes = p.commute
     there = minutes * rng.lognormvariate(0, 0.12)
     back = minutes * rng.lognormvariate(0, 0.15)
-    note = ""
+    note = extra
     if mode == "train" and rng.random() < 0.05:
         delay = rng.randint(15, 45)
         back += delay
@@ -188,7 +201,7 @@ def work_block(p, day, rng, ctx):
 
 def skeleton(p, h, day, ctx, estimate=False):
     """The fixed points of someone's day. With estimate, only the wake time is needed."""
-    rng = rng_for(p.seed, day.toordinal())
+    rng = rng_for(p.seed, day.toordinal(), salt(day))
     s = Skeleton()
     age = p.age(day)
     wd = day.weekday()
@@ -223,6 +236,8 @@ def skeleton(p, h, day, ctx, estimate=False):
             base += 60 + (75 if age < 30 else 0)
         if age >= 65:
             base -= 30
+        if weekend_morning or not work:
+            base += min(90, p.mind["debt"] * 0.6)  # sleeping in after short nights
         if work and work[0] == "home":
             base = min(base, work[1] - 35)
         s.wake = rng.gauss(base, 20)
@@ -256,6 +271,12 @@ def skeleton(p, h, day, ctx, estimate=False):
     next_wake = skeleton(p, h, tomorrow, next_ctx, estimate=True).wake + SPAN
     if age >= 18:
         bed = min(bed, next_wake - p.sleep_need + 25)
+    if age >= 12:
+        mind = p.mind
+        bed -= min(60, max(0, mind["debt"] - 45) * 0.5)  # tired: early to bed
+        bed += mind["stress"] * 25  # a busy head goes to bed later
+        if mind["recovering"]:
+            bed -= 30
     bed = rng.gauss(bed, 15 if age < 12 else 25)
     if is_sick:
         bed -= 45
@@ -265,7 +286,7 @@ def skeleton(p, h, day, ctx, estimate=False):
     return s
 
 
-def build_household_day(building, flat, day, sky, previous_ends=None):
+def build_household_day(building, flat, day, sky, previous_ends=None, social=None):
     """
     Plans for everyone in a flat for one plan day.
 
@@ -280,7 +301,7 @@ def build_household_day(building, flat, day, sky, previous_ends=None):
            "school_holiday": nl.school_holiday(day)}
     if day == nl.kings_day(day.year):
         ctx["special"] = "king's day"
-    rng = rng_for(h.seed, day.toordinal())
+    rng = rng_for(h.seed, day.toordinal(), salt(day))
     notes = []
     members = sorted(h.members, key=lambda m: m.born)
     skel = {m: skeleton(m, h, day, ctx) for m in members}
@@ -335,6 +356,20 @@ def build_household_day(building, flat, day, sky, previous_ends=None):
             _, start, end, what = c.hobby
             s.blocks.append((start - 10, end + 10, what, ""))
 
+    # Visits between flats in the building, decided for the whole building (see social_day)
+    host_visit = None
+    for entry in (social or {}).get(flat.label, []):
+        if entry[0] == "host":
+            host_visit = entry[1:]
+        elif entry[0] == "visit" and not ctx["vacation"]:
+            _, start, end, reason, who = entry
+            for m in members:
+                if (who == "all" or m.age(day) >= 18) and skel[m].status not in ("vacation", "sick") and \
+                        not any(a < end and start < b for a, b, *_ in skel[m].blocks):
+                    skel[m].blocks.append((start, end, reason, ""))
+                    if skel[m].bed is not None:
+                        skel[m].bed = max(skel[m].bed, end + 20)
+
     # Special days change the evening for everyone
     special = ctx["special"]
     evening = {}  # household evening: what the living room is for
@@ -350,7 +385,11 @@ def build_household_day(building, flat, day, sky, previous_ends=None):
         evening = {"start": 19 * 60, "end": 24 * 60 + 45, "activity": "festive", "why": "New Year's Eve"}
     elif special == "king's day" and rng.random() < 0.7:
         evening = {"day_away": (10 * 60 + rng.uniform(0, 60), 17 * 60 + rng.uniform(0, 90)), "why": "King's Day"}
-    elif day.weekday() >= 4 and adults and rng.random() < 0.08 + 0.2 * sum(a.social for a in adults) / len(adults):
+    elif host_visit:
+        start, end, who = host_visit
+        evening = {"start": start, "end": end, "activity": "guests", "why": f"{who} over"}
+    elif day.weekday() >= 4 and adults and rng.random() < (0.05 + 0.15 * sum(a.social for a in adults) / len(adults)) \
+            * (0.5 + sum(a.mind["social"] for a in adults) / len(adults)):
         evening = {"start": 19 * 60 + 30, "end": rng.uniform(23 * 60, 25 * 60), "activity": "guests",
                    "why": "friends over"}
     elif day.weekday() < 4 and adults and rng.random() < 0.04:
@@ -388,17 +427,21 @@ def build_household_day(building, flat, day, sky, previous_ends=None):
         s = skel[a]
         if s.status in ("vacation", "sick") or (s.blocks and s.blocks[-1][2] in ("night shift", "late shift")):
             continue
-        if evening.get("activity") in ("festive", "party") or "away" in evening:
+        if evening.get("activity") in ("festive", "party", "guests") or "away" in evening:
             continue
-        if a.hobby and a.hobby[0] == day.weekday() and rng.random() < 0.85:
+        if any(b[0] >= 17 * 60 or b[1] > 19 * 60 and b[2].startswith("visiting") for b in s.blocks
+               if b[2] not in ("work", "classes", "school")):
+            continue  # already has plans tonight
+        mood = (0.4 + 1.2 * a.mind["social"]) * (1 - 0.5 * a.mind["stress"])
+        if a.hobby and a.hobby[0] == day.weekday() and rng.random() < 0.85 - 0.3 * a.mind["stress"]:
             _, start, end, what = a.hobby
             s.blocks.append((start - 15, end + rng.uniform(10, 45), what, ""))
-        elif day.weekday() in (4, 5) and rng.random() < a.social * (0.45 if a.age(day) < 35 else 0.15):
+        elif day.weekday() in (4, 5) and rng.random() < a.social * (0.45 if a.age(day) < 35 else 0.15) * mood:
             leave = rng.uniform(19 * 60 + 30, 21 * 60 + 30)
             back = rng.uniform(23 * 60 + 30, 26 * 60 + 30) if a.age(day) < 35 else rng.uniform(22 * 60 + 30, 24 * 60 + 30)
             s.blocks.append((leave, back, "going out", ""))
             s.bed = max(s.bed or 0, back + 15)
-        elif rng.random() < a.social * 0.08:
+        elif rng.random() < a.social * 0.08 * mood:
             leave = rng.uniform(19 * 60, 20 * 60)
             s.blocks.append((leave, leave + rng.uniform(90, 180), "visiting friends", ""))
 
@@ -421,9 +464,9 @@ def build_household_day(building, flat, day, sky, previous_ends=None):
     if "away" in evening and not ctx["vacation"]:
         leave, back = evening["away"]
         for m in members:
-            if skel[m].status != "vacation":
+            if skel[m].status != "vacation" and skel[m].bed is not None:  # night shifts still go to work
                 skel[m].blocks = [b for b in skel[m].blocks if b[1] < leave] + [(leave, back, evening["why"], "")]
-                skel[m].bed = max(skel[m].bed or 0, back + 20) if skel[m].bed else None
+                skel[m].bed = max(skel[m].bed, back + 20)
 
     # Late evenings for special days
     if evening.get("activity") in ("festive", "party", "guests"):
@@ -621,7 +664,7 @@ def person_day(m, h, flat, day, s, dinner, evening, previous_ends, notes, rng):
             read = rng.uniform(5, 30)
             put(t, t + read, own_room, "read")
             t += read
-        elif age < 40 and rng.random() < 0.4:
+        elif age < 40 and rng.random() < 0.3 + 0.4 * m.mind["stress"]:
             phone = rng.uniform(5, 30)
             put(t, t + phone, own_room, "phone")
             t += phone
@@ -748,7 +791,7 @@ def _finish(segs):
 def night_wakes(m, h, day, segments, rng):
     """Short trips out of bed in the night, more with age; parents of a baby get up for it."""
     age = m.age(day)
-    rate = 0.25 + m.restless * 0.4 + (0.6 if age >= 60 else 0) + (0.9 if age >= 75 else 0)
+    rate = 0.25 + m.restless * 0.4 + (0.6 if age >= 60 else 0) + (0.9 if age >= 75 else 0) + m.mind["stress"] * 0.8
     babies = [c for c in h.members if c.age(day) < 1]
     out = []
     for start, end, place, activity in segments:
@@ -792,7 +835,7 @@ def with_night_wakes(segments, wakes, flat, h):
 def vacant_day(building, flat, day):
     """An empty flat: cleared out, renovated, shown to people who might move in."""
     v = flat.vacancy or {}
-    rng = rng_for(v.get("seed", 0), day.toordinal())
+    rng = rng_for(v.get("seed", 0), day.toordinal(), salt(day))
     segments = []
     notes = []
     passes = []
@@ -819,3 +862,135 @@ def vacant_day(building, flat, day):
     for start, end, _ in segments:
         passes += [int(start), int(end)]
     return {"people": {}, "vacant": segments, "notes": notes, "passes": passes, "ends": {}}
+
+
+def social_day(building, day):
+    """
+    Who visits whom today: family on Sunday afternoons and for dinner, friends in the evening.
+    Decided for the whole building at once, so both sides of a visit agree.
+    """
+    rng = rng_for(building.seed, "social", day.toordinal(), salt(day))
+    plans = {}
+    busy = set()
+    flat_of = {f.household.id: f for f in building.flats if f.household}
+
+    def free(h):
+        return h.id not in busy and vacation(h, day) != "away"
+
+    def need(h):
+        adults = [m for m in h.members if m.age(day) >= 18] or h.members
+        return sum(m.mind["social"] for m in adults) / len(adults)
+
+    def names(h):
+        adults = [m.name for m in h.members if m.age(day) >= 18]
+        return " and ".join(adults[:2]) if adults else h.members[0].name
+
+    weekday = day.weekday()
+    for parents_id, child_id in list(building.family):
+        parents, child = flat_of.get(parents_id), flat_of.get(child_id)
+        if not parents or not child or not (free(parents.household) and free(child.household)):
+            continue
+        if weekday == 6 and rng.random() < 0.35:
+            host, guest = (parents, child) if rng.random() < 0.6 else (child, parents)
+            start, end = rng.uniform(13 * 60 + 30, 14 * 60 + 30), rng.uniform(17 * 60, 18 * 60)
+            who = "all"
+        elif weekday < 5 and rng.random() < 0.05:
+            host, guest = parents, child
+            start, end = rng.uniform(17 * 60 + 30, 18 * 60), rng.uniform(20 * 60, 21 * 60 + 30)
+            who = "adults"
+        else:
+            continue
+        relation = "parents" if host is parents else "daughter or son"
+        plans.setdefault(host.label, []).append(("host", start, end, f"{names(guest.household)} from {guest.label}"))
+        plans.setdefault(guest.label, []).append(("visit", start, end, f"visiting {relation} in {host.label}", who))
+        busy.update({host.household.id, guest.household.id})
+
+    for hid, others in sorted(building.friends.items()):
+        for oid in sorted(others):
+            if hid > oid or hid not in flat_of or oid not in flat_of:
+                continue
+            a, b = flat_of[hid], flat_of[oid]
+            if not (free(a.household) and free(b.household)):
+                continue
+            chance = (0.05 if weekday in (4, 5) else 0.012) * (0.5 + need(a.household) + need(b.household))
+            if rng.random() < chance:
+                host, guest = (a, b) if rng.random() < 0.5 else (b, a)
+                if weekday in (4, 5):
+                    start, end = rng.uniform(19 * 60 + 45, 20 * 60 + 30), rng.uniform(22 * 60 + 30, 24 * 60 + 30)
+                else:
+                    start, end = rng.uniform(19 * 60 + 15, 20 * 60), rng.uniform(21 * 60 + 15, 22 * 60 + 30)
+                plans.setdefault(host.label, []).append(("host", start, end, f"{names(guest.household)} from {guest.label}"))
+                plans.setdefault(guest.label, []).append(("visit", start, end, f"visiting friends in {host.label}", "adults"))
+                busy.update({hid, oid})
+    return plans
+
+
+SOCIAL = ("going out", "visiting friends", "Christmas with family", "King's Day")
+
+
+def update_minds(plans, day):
+    """
+    Carry a day into tomorrow: short nights add up, company satisfies the need for it,
+    work and overtime build stress, free days and holidays let it go.
+    """
+    for flat_label, plan in plans.items():
+        evening = plan.get("evening") or {}
+        guests = evening.get("activity") in ("guests", "festive", "party")
+        for person, segments in plan.get("people", {}).items():
+            mind = person.mind
+            slept = sum(e - s for s, e, place, act in segments if act in ("sleep", "sleep_day"))
+            on_vacation = any(act == "vacation" for *_, act in segments)
+            if not on_vacation:
+                mind["debt"] = max(0.0, min(300.0, mind["debt"] * 0.6 + person.sleep_need - slept))
+            else:
+                mind["debt"] *= 0.5
+            social = guests or on_vacation or any(
+                place == "away" and (act in SOCIAL or act.startswith("visiting") or person.hobby and act == person.hobby[3]
+                                     or act in ("the market", "friends", "playing at a friend's", "a night at grandma's"))
+                for s, e, place, act in segments)
+            # School, work and a household full of people are company too, just less
+            daily = any(place == "away" and act in ("school", "school and after-school care", "work", "classes",
+                                                    "early shift", "late shift", "daycare") for s, e, place, act in segments)
+            if social:
+                mind["social"] = max(0.0, mind["social"] - 0.5)
+            else:
+                lonely = 0.03 + 0.06 * person.social + (0.03 if len(plan.get("people", {})) == 1 else 0)
+                mind["social"] = max(0.0, min(1.0, mind["social"] + lonely - (0.06 if daily else 0)))
+            worked = sum(e - s for s, e, place, act in segments if place == "away" and act in ("work", "early shift", "late shift", "night shift"))
+            worked += sum(e - s for s, e, place, act in segments if act == "work" and place != "away")
+            if on_vacation:
+                mind["stress"] = max(0.0, mind["stress"] - 0.15)
+            elif worked > 9.5 * 60:
+                mind["stress"] = min(1.0, mind["stress"] + 0.12)
+            elif worked > 0:
+                mind["stress"] = max(0.0, min(1.0, mind["stress"] + 0.01))
+            else:
+                mind["stress"] = max(0.0, mind["stress"] - 0.1)
+            ill = any(act == "ill" for *_, act in segments)
+            mind["recovering"] = 3 if ill else max(0, mind["recovering"] - 1)
+
+
+MEMORY_DAYS = 14
+
+
+def catch_up(building, day):
+    """
+    Bring everyone's mind up to the start of day. After a pause (another mode in a playlist, or
+    a restart without cache) the missed days are lived again, at most the last two weeks.
+    """
+    last = building.minds_day
+    first = day - timedelta(days=MEMORY_DAYS)
+    if last is None or last < first - timedelta(days=1):
+        for h in building.households():
+            for m in h.members:
+                m.mind = {"debt": 0.0, "social": 0.5, "stress": 0.2, "recovering": 0}
+        last = first - timedelta(days=1)
+    d = last + timedelta(days=1)
+    while d < day:
+        building.advance(d)
+        social = social_day(building, d)
+        plans = {f.label: build_household_day(building, f, d, None, None, social) for f in building.flats}
+        update_minds(plans, d)
+        building.minds_day = d
+        d += timedelta(days=1)
+    building.advance(day)

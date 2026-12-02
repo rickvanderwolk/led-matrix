@@ -12,15 +12,20 @@ light in the night.
 The log tells what happens (set "journal" to "life" for only the big events, or "off").
 """
 
+import hashlib
 import os
+import pickle
 import sys
+import threading
 from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # the mode's own modules
 
 from core import Matrix  # noqa: E402
+from core import config as core_config  # noqa: E402
 
 import days  # noqa: E402
+import fate  # noqa: E402
 import life  # noqa: E402
 import nl  # noqa: E402
 import windows  # noqa: E402
@@ -28,7 +33,7 @@ import windows  # noqa: E402
 matrix = Matrix()
 settings = matrix.settings
 
-FPS = 15
+FPS = 12
 SPEED = settings.get("speed", 1)  # 1 = real time; 60 = an hour a minute
 SEED = settings.get("seed", 8)  # another seed, another building with other people
 LATITUDE = settings.get("latitude", 51.8)
@@ -51,12 +56,12 @@ class Today:
         self.states = {}
         self.households = {}
         self.notes = []
-        self.ends = {}
+        self.plans = {}
         passes = []
+        social = days.social_day(building, day)
         for flat in building.flats:
-            carry = previous.ends.get(flat.label) if previous else None
-            plan = days.build_household_day(building, flat, day, self.outside, carry)
-            self.ends[flat.label] = plan["ends"]
+            plan = days.build_household_day(building, flat, day, self.outside, None, social)
+            self.plans[flat.label] = plan
             self.states.update(windows.states(flat, plan, self.outside, day, SEED))
             for w in flat.windows:
                 self.households[w] = flat.household
@@ -77,12 +82,58 @@ if "start" in settings:  # e.g. "18:30", handy to watch the evening in the visua
     hours, minutes = (int(v) for v in str(settings["start"]).split(":"))
     start = start.replace(hour=hours, minute=minutes, second=0, microsecond=0)
 
-building = life.Building(SEED)
-building.advance(plan_day(start) - timedelta(days=1))
-yesterday = Today(building, plan_day(start) - timedelta(days=1), None)
-building.advance(plan_day(start))
-building.events_seen = len(building.events)
-today = Today(building, plan_day(start), yesterday)
+# Fate and a cache of the building's history live next to the config
+STATE_DIR = os.path.dirname(os.path.abspath(core_config.path()))
+FATE_PATH = os.path.join(STATE_DIR, f"flat-{SEED}.fate")
+CACHE_PATH = os.path.join(STATE_DIR, f"flat-{SEED}.cache")
+if SPEED != 1 or "start" in settings:
+    # Watching at another speed or time is a preview: it doesn't decide the building's fate
+    fate.use(fate.Fate(FATE_PATH, write=False))
+else:
+    fate.use(fate.Fate(FATE_PATH, first_day=plan_day(start)))
+
+
+def code_version():
+    """The cache is only valid for the code that made it."""
+    digest = hashlib.sha1()
+    for name in ("life.py", "fate.py", "days.py"):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name), "rb") as f:
+            digest.update(f.read())
+    return digest.hexdigest()
+
+
+def load_building(day):
+    """The building as it was on its last cached day (or newly built), played up to day."""
+    version = code_version()
+    try:
+        with open(CACHE_PATH, "rb") as f:
+            cached = pickle.load(f)
+        if cached["version"] == version and cached["building"].day <= day:
+            return cached["building"], version
+    except (OSError, pickle.UnpicklingError, EOFError, KeyError, AttributeError, ImportError):
+        pass
+    return life.Building(SEED), version
+
+
+def save_building(building, version):
+    """Write the cache next to the config (only in real time, never for a preview)."""
+    if not fate._current or not fate._current.write:
+        return
+    try:
+        temporary = CACHE_PATH + ".tmp"
+        with open(temporary, "wb") as f:
+            pickle.dump({"version": version, "building": building}, f)
+        os.replace(temporary, CACHE_PATH)
+    except OSError as e:
+        print(f"Could not write {CACHE_PATH}: {e}")
+
+
+building, version = load_building(plan_day(start))
+seen = len(building.events)
+days.catch_up(building, plan_day(start))  # history up to today, and the last two weeks in everyone's mind
+save_building(building, version)
+building.events_seen = seen if seen < len(building.events) and seen > 0 else len(building.events)
+today = Today(building, plan_day(start), None)
 
 if JOURNAL != "off":
     print(f"Flat (seed {SEED}), built in {life.BUILT.year}: {len(building.households())} households, "
@@ -94,15 +145,33 @@ if JOURNAL != "off":
         print(f"  recently: {day_} {label} {text}")
 
 shown = {}  # per window: the curtain as it's shown and how long the kitchen light has been on
+drawn = {}  # per window: the last color and what it was drawn from, to skip windows that don't change
+ANIMATED = ("tv:", "candles", "tree:", "game", "kitchen")
 next_note = None
+tomorrow = None  # the next day, computed in the background so the lights don't stall at 04:00
+
+
+def prepare(day, lived):
+    """Take the day that ended into everyone's mind, then plan the next one."""
+    global tomorrow
+    days.update_minds(lived.plans, lived.day)
+    building.minds_day = lived.day
+    days.catch_up(building, day)
+    tomorrow = Today(building, day, None)
+    save_building(building, version)
+
 
 for frame in matrix.frames(fps=FPS):
     t = frame / FPS
     now = start + timedelta(seconds=t * SPEED)
     if plan_day(now) != today.day:
-        building.advance(plan_day(now))
-        today = Today(building, plan_day(now), today)
-        next_note = 0
+        if tomorrow is None:
+            if not any(t.name == "flat-next-day" for t in threading.enumerate()):
+                threading.Thread(target=prepare, args=(plan_day(now), today), name="flat-next-day", daemon=True).start()
+        elif tomorrow.day == plan_day(now):
+            today, tomorrow = tomorrow, None
+            next_note = 0
+            drawn.clear()
     minute = int((now - datetime.combine(today.day, datetime.min.time())).total_seconds() // 60)
     i = max(0, min(days.SPAN - 1, minute - days.START))
 
@@ -119,6 +188,7 @@ for frame in matrix.frames(fps=FPS):
             print(f"{today.day} {days.clock(note_minute)} {label} {text}")
             next_note += 1
 
+    celebrating = now.month == 1 and now.day == 1 and now.hour == 0 and now.minute < 30
     for w, timeline in today.states.items():
         state = timeline[i]
         h = today.households[w]
@@ -128,8 +198,15 @@ for frame in matrix.frames(fps=FPS):
         has_kitchen = any(name == "kitchen" for name, _ in state[0])
         kitchen_on = kitchen_on + 1 / FPS if has_kitchen else 0.0
         shown[w] = (curtain, kitchen_on)
+        # Most windows don't move: draw them again only when their state, the minute or the curtain changes
+        moving = celebrating or any(name.startswith(ANIMATED) for name, _ in state[0])
+        key = (state, i, curtain)
+        if not moving and drawn.get(w, (None,))[0] == key:
+            continue
         c = windows.color(state, h, w, t, today.outside[i], curtain, kitchen_on)
         sparks = windows.fireworks(now, t, w)
         if sparks:
             c = windows.add(c, sparks)
-        matrix[w] = (min(255, int(c[0])), min(255, int(c[1])), min(255, int(c[2])))
+        color = (min(255, int(c[0])), min(255, int(c[1])), min(255, int(c[2])))
+        drawn[w] = (key, color)
+        matrix[w] = color

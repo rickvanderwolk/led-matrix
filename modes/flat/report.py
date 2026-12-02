@@ -23,6 +23,7 @@ from datetime import date, datetime, timedelta
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import days  # noqa: E402
+import fate  # noqa: E402
 import life  # noqa: E402
 import nl  # noqa: E402
 import windows  # noqa: E402
@@ -50,6 +51,18 @@ def timeline(states):
     return out
 
 
+def mood(h):
+    """How the adults are doing, in short: tired, lonely, stressed or recovering."""
+    marks = []
+    for m in h.members:
+        mind = m.mind
+        words = [w for w, on in (("tired", mind["debt"] > 90), ("wants company", mind["social"] > 0.8),
+                                 ("stressed", mind["stress"] > 0.6), ("recovering", mind["recovering"] > 0)) if on]
+        if words:
+            marks.append(f"{m.name}: {', '.join(words)}")
+    return f"  [{'; '.join(marks)}]" if marks else ""
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--date", default=None, help="YYYY-MM-DD (default: today)")
@@ -57,13 +70,19 @@ def main():
     ap.add_argument("--flat", help="show one flat's day, e.g. 3.02")
     ap.add_argument("--all", action="store_true", help="show every flat's day")
     ap.add_argument("--history", action="store_true", help="list every life event since the building was finished")
+    ap.add_argument("--config", help="config.json of the building, to read its fate next to it")
     ap.add_argument("--latitude", type=float, default=51.8)
     ap.add_argument("--longitude", type=float, default=5.6)
     a = ap.parse_args()
 
     day = date.fromisoformat(a.date) if a.date else (datetime.now() - timedelta(hours=4)).date()
+    # Read the building's fate if there is one, but never decide it: days to come stay open
+    config_dir = os.path.dirname(os.path.abspath(a.config)) if a.config else \
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    fate.use(fate.Fate(os.path.join(config_dir, f"flat-{a.seed}.fate"), write=False))
     building = life.Building(a.seed)
-    building.advance(day)
+    days.catch_up(building, day)
+    social = days.social_day(building, day)
 
     clouds = nl.cloudiness(a.seed, day)
     start = datetime(day.year, day.month, day.day, 4)
@@ -87,9 +106,9 @@ def main():
     previous = {}
     yesterday = day - timedelta(days=1)
     for flat in building.flats:
-        plan = days.build_household_day(building, flat, day, outside, None)
+        plan = days.build_household_day(building, flat, day, outside, None, social)
         states = windows.states(flat, plan, outside, day, a.seed)
-        who = flat.household.describe(day) if flat.household else \
+        who = (flat.household.describe(day) + mood(flat.household)) if flat.household else \
             f"empty since {flat.vacancy['since']} ({flat.vacancy['reason']})" if flat.vacancy else "empty"
         for k, (w, room) in enumerate(zip(flat.windows, flat.rooms)):
             label = flat.label if k == 0 else ""
@@ -111,7 +130,7 @@ def main():
     if building.entrance is not None:
         passes = []
         for flat in building.flats:
-            passes += days.build_household_day(building, flat, day, outside, None)["passes"]
+            passes += days.build_household_day(building, flat, day, outside, None, social)["passes"]
         print(f"{'':5} {'door':6} {timeline(windows.entrance_states(sorted(passes), outside))}")
 
 

@@ -13,6 +13,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(BASE_DIR, "modes", "flat"))
 
 import days  # noqa: E402
+import fate  # noqa: E402
 import life  # noqa: E402
 import nl  # noqa: E402
 import windows  # noqa: E402
@@ -105,6 +106,51 @@ class DayTest(unittest.TestCase):
                 for t in (0.0, 10.5):
                     c = windows.color(states[w][1200], flat.household, w, t, outside[1200], 1, 0)
                     self.assertTrue(all(v >= 0 for v in c))
+
+
+class FateTest(unittest.TestCase):
+    def tearDown(self):
+        fate.use(None)
+
+    def test_days_before_the_first_follow_the_seed(self):
+        f = fate.Fate(None, first_day=DAY, write=False)
+        self.assertEqual(f.salt(DAY - timedelta(days=1)), "")
+        self.assertNotEqual(f.salt(DAY), "")
+
+    def test_lived_days_replay_the_same(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "flat-8.fate")
+            first = fate.Fate(path, first_day=DAY)
+            salts = [first.salt(DAY + timedelta(days=k)) for k in range(3)]
+            again = fate.Fate(path)
+            self.assertEqual(again.first, DAY)
+            self.assertEqual([again.salt(DAY + timedelta(days=k)) for k in range(3)], salts)
+
+    def test_open_future_differs_per_building(self):
+        a = fate.Fate(None, first_day=DAY, write=False)
+        b = fate.Fate(None, first_day=DAY, write=False)
+        self.assertNotEqual(a.salt(DAY + timedelta(days=5)), b.salt(DAY + timedelta(days=5)))
+
+
+class MindTest(unittest.TestCase):
+    def test_minds_stay_in_range(self):
+        b = life.Building(8)
+        days.catch_up(b, DAY)
+        for h in b.households():
+            for m in h.members:
+                self.assertTrue(0 <= m.mind["debt"] <= 300)
+                self.assertTrue(0 <= m.mind["social"] <= 1)
+                self.assertTrue(0 <= m.mind["stress"] <= 1)
+
+    def test_visits_agree_on_both_sides(self):
+        b = life.Building(1)
+        days.catch_up(b, DAY)
+        for k in range(14):
+            social = days.social_day(b, DAY + timedelta(days=k))
+            hosts = sorted((round(e[1]), round(e[2])) for v in social.values() for e in v if e[0] == "host")
+            guests = sorted((round(e[1]), round(e[2])) for v in social.values() for e in v if e[0] == "visit")
+            self.assertEqual(hosts, guests)
 
 
 if __name__ == "__main__":

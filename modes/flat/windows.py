@@ -10,6 +10,7 @@ import math
 import random
 
 import nl
+from fate import salt
 
 KITCHEN = (215, 225, 255)
 HALL = (255, 170, 90)
@@ -67,7 +68,7 @@ def states(flat, plan, outside, day, seed):
     h = flat.household
     rooms = flat.rooms
     out = {w: [None] * SPAN for w in flat.windows}
-    rng = random.Random(f"{seed}-windows-{flat.label}-{day.toordinal()}")
+    rng = random.Random(f"{seed}-windows-{flat.label}-{day.toordinal()}{salt(day)}")
 
     if h is None:
         segments = plan.get("vacant", [])
@@ -85,25 +86,35 @@ def states(flat, plan, outside, day, seed):
                 out[w][i] = state
         return out
 
-    # Who is where, minute by minute
-    occupancy = {room: [[] for _ in range(SPAN)] for room in set(rooms)}
+    # Who is where: per room the segments spent there, per minute whether anyone is home or awake
+    occupancy = {room: [] for room in set(rooms)}
     home_awake = [False] * SPAN
     anyone_home = [False] * SPAN
+    changes = {0}
     for person, segments in plan["people"].items():
         for start, end, place, activity in segments:
             a, b = max(0, int(start) - START), min(SPAN, int(end) - START)
+            if b <= a:
+                continue
+            changes.add(a)
+            changes.add(b)
             if place != "away":
-                for i in range(a, b):
-                    anyone_home[i] = True
-                    if activity not in ("sleep", "sleep_day"):
-                        home_awake[i] = True
+                anyone_home[a:b] = [True] * (b - a)
+                if activity not in ("sleep", "sleep_day"):
+                    home_awake[a:b] = [True] * (b - a)
             if place in occupancy:
-                cells = occupancy[place]
-                entry = (activity, person)
-                for i in range(a, b):
-                    cells[i].append(entry)
+                occupancy[place].append((a, b, activity, person))
 
     threshold = 0.28 + (h.seed % 100) / 400  # how dark before the lights go on
+    # Everything else that can change a window: the light outside, the clock, the TV schedule
+    for level in (threshold, 0.15, 0.25):
+        for i in range(1, SPAN):
+            if (outside[i] < level) != (outside[i - 1] < level):
+                changes.add(i)
+    changes.update(range(0, SPAN, 30))
+    changes.discard(SPAN)
+    changes = sorted(changes)
+
     programs = tv_programs(h, day, rng)
     christmas = nl.christmas_season(day)
     candle_season = day.month in (10, 11, 12, 1, 2, 3)
@@ -119,19 +130,25 @@ def states(flat, plan, outside, day, seed):
     for w, room in zip(flat.windows, rooms):
         cells = occupancy[room]
         living_like = room in ("living", "studio")
+        net = h.net_curtains and living_like
+        first_sleepers = any(a <= 0 < b and act in ("sleep", "sleep_day") for a, b, act, _ in cells)
         curtain = 1 if outside[0] < 0.25 and habit in ("dusk", "tv", "always") else 0
         if not living_like:
-            curtain = 1 if any(a in ("sleep", "sleep_day") for a, _ in cells[0]) and habit != "never" else 0
+            curtain = 1 if first_sleepers and habit != "never" else 0
         if habit == "always":
             curtain = 1
         closing_at = opening_at = None
         held = None  # the living room stays lit for a while when someone just stepped out of it
-        held_until = -1
-        for i in range(SPAN):
+        held_until = None
+        lit = False
+        timeline = out[w]
+        k = 0
+        i = 0
+        while i < SPAN:
             minute = START + i
             hour = (minute // 60) % 24
             dark = outside[i] < threshold
-            here = cells[i]
+            here = [(act, p) for a, b, act, p in cells if a <= i < b]
             acts = {a for a, _ in here if a not in ("sleep", "sleep_day")}
             sleepers = [p for a, p in here if a in ("sleep", "sleep_day")]
             sources = []
@@ -167,9 +184,10 @@ def states(flat, plan, outside, day, seed):
                 if room == "studio":
                     sources += bedroom_sources(acts, dark, h)
                 # Stepping out to the bathroom or the kitchen at the back: the lights stay on
-                if sources and acts - {"water"}:
-                    held, held_until = tuple(sources), i + 25
-                elif not acts and held and home_awake[i] and i < held_until:
+                lit = bool(sources and acts - {"water"})
+                if lit:
+                    held, held_until = tuple(sources), None  # until 25 minutes after this state ends
+                elif not acts and held and home_awake[i] and held_until is not None and i < held_until:
                     sources = list(held)
                 else:
                     held = None
@@ -190,7 +208,7 @@ def states(flat, plan, outside, day, seed):
             if moving and 9 <= hour < 24 and dark:
                 sources = [("bare", 1.0)]
 
-            # Curtains
+            # Curtains: closing and opening happen a little while after the reason for it
             if habit == "always" or on_vacation and h.close_on_vacation:
                 curtain = 1
             elif habit == "never":
@@ -199,25 +217,43 @@ def states(flat, plan, outside, day, seed):
                 wants_closed = dark and home_awake[i] and (habit == "dusk" or acts & {"tv", "kids tv"} or curtain)
                 if room == "studio" and sleepers:
                     wants_closed = True
+                wants_open = curtain and home_awake[i] and not sleepers and \
+                    (outside[i] > 0.15 or opens_early and acts & {"breakfast", "relax", "tv", "kids tv", "play"})
                 if not curtain and wants_closed:
                     closing_at = closing_at if closing_at is not None else i + close_delay
                     if i >= closing_at:
                         curtain, closing_at = 1, None
-                elif curtain and home_awake[i] and not sleepers and \
-                        (outside[i] > 0.15 or opens_early and acts & {"breakfast", "relax", "tv", "kids tv", "play"}):
+                else:
+                    closing_at = None
+                if curtain and wants_open:
                     opening_at = opening_at if opening_at is not None else i + open_delay
                     if i >= opening_at:
                         curtain, opening_at = 0, None
+                else:
+                    opening_at = None
             else:
                 if sleepers or acts & {"undress"} or (dark and acts):
-                    curtain = 1
+                    curtain, opening_at = 1, None
                 elif curtain and not bedroom_closed_by_day and outside[i] > 0.15 and anyone_home[i]:
                     opening_at = opening_at if opening_at is not None else i + open_delay
                     if i >= opening_at:
                         curtain, opening_at = 0, None
+                else:
+                    opening_at = None
 
-            net = h.net_curtains and living_like
-            out[w][i] = intern((tuple(sorted(set(sources))), curtain, net))
+            state = intern((tuple(sorted(set(sources))), curtain, net))
+            # Nothing changes until the next change of the plan, the light or the clock, or a pending curtain
+            while k < len(changes) and changes[k] <= i:
+                k += 1
+            following = changes[k] if k < len(changes) else SPAN
+            for timer in (closing_at, opening_at, held_until if held and held_until is not None else None):
+                if timer is not None and i < timer:
+                    following = min(following, int(timer) + (0 if timer == int(timer) else 1))
+            following = max(following, i + 1)
+            if living_like and lit:
+                held_until = following - 1 + 25
+            timeline[i:following] = [state] * (following - i)
+            i = following
     return out
 
 
@@ -324,9 +360,9 @@ def color(state, h, w, t, outside, curtain_shown, since_kitchen):
         elif name == "hall":
             c = scale(HALL, 0.1)
         elif name == "phone":
-            c = scale(PHONE, 0.12 + 0.03 * math.sin(t * 2 + seed))
+            c = scale(PHONE, 0.13)
         elif name == "screen":
-            c = scale(SCREEN, 0.3 + 0.02 * math.sin(t * 0.5 + seed))
+            c = scale(SCREEN, 0.3)
         elif name == "game":
             c = scale(hue(t * 0.04 + seed * 0.01), 0.35)
             c = add(c, scale(random.Random(int(t * 3) + seed).choice(TREE_COLORS), 0.15))

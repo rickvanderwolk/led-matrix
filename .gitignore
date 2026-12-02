@@ -9,3 +9,8 @@ __pycache__/
 # Virtual environments
 venv/
 visualizer/venv/
+
+# flat mode: the building's fate and history cache, next to config.json
+flat-*.fate
+flat-*.cache
+flat-*.cache.tmp
