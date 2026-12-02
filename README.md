@@ -51,6 +51,7 @@ You're all set, the LED matrix will start automatically.
 
 - [clock](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/clock) - 4-quadrant clock with Pomodoro timer
 - [collision](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/collision) - Colorful particle collisions with mixed color explosions
+- [doodler](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/doodler) - Keeps making new moving artworks from small formulas, and keeps the best
 - [evolving-square](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/evolving-square) - Randomly evolving colored pixels
 - [flat](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/flat) - An apartment building whose windows follow the lives of its residents, on the real clock
 - [led-sort](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/led-sort) - Visualize sorting algorithms
