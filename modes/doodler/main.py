@@ -56,7 +56,9 @@ def candidate():
         else:
             hue, bright = formula.mutate(hue, rng), formula.mutate(bright, rng)
         return art.Artwork(hue, bright, parent=parent.number, family=parent.family or parent.number)
-    return art.Artwork(formula.random_tree(rng, rng.choice((2, 3, 3))), formula.random_bright(rng))
+    # A base colour of its own, as part of the formula: sin and cos alone stay close to red
+    hue = ("op", "+", formula.random_tree(rng, rng.choice((2, 3, 3))), ("num", round(rng.uniform(0, 10), 1)))
+    return art.Artwork(hue, formula.random_bright(rng))
 
 
 def brain():
