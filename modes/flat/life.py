@@ -22,9 +22,10 @@ ROOMS = {
 }
 CAPACITY = {1: 2, 2: 3, 3: 5}  # people a flat holds before they start looking for something bigger
 
-# Floor plans: windows per flat, left to right. One plan for every floor (like a real building),
-# with the entrance on the ground floor.
-FLOOR_PLANS = [[2, 3, 1, 2], [3, 2, 3], [2, 2, 2, 2], [1, 3, 2, 2], [3, 1, 1, 3]]
+# Floor plans: windows per flat, left and right of the stairwell, which runs up the facade above
+# the front door (a "portiekflat"). One plan for every floor, like a real building.
+FLOOR_PLANS = [([2, 2], [3]), ([3, 1], [1, 2]), ([1, 3], [2, 1]), ([2, 2], [1, 2]), ([1, 3], [3]),
+               ([3, 1], [2, 1]), ([2, 2], [2, 1])]
 
 NAMES = {
     # first names by the decade people were born in
@@ -248,24 +249,25 @@ class Building:
         self.seed = seed
         self._next_id = 0
         rng = random.Random(f"{seed}-building")
-        plan = rng.choice(FLOOR_PLANS)
+        left, right = rng.choice(FLOOR_PLANS)
+        widths = left + [0] + right
+        if rng.random() < 0.5:
+            widths.reverse()
         self.flats = []
-        self.entrance = None  # LED index of the entrance hall
+        self.stairs = []  # LED index of the stairwell window per floor; the ground floor's is the front door
         for floor in range(height):
             y = height - 1 - floor
-            widths = list(plan)
-            if floor == 0:  # the ground floor gives up a window for the entrance
-                widths = self._ground_floor(widths)
             x = 0
             number = 1
             for w in widths:
                 if w == 0:
-                    self.entrance = y * width + x
+                    self.stairs.append(y * width + x)
                     x += 1
                     continue
                 self.flats.append(Flat(f"{floor}.{number:02d}", floor, [y * width + x + i for i in range(w)]))
                 x += w
                 number += 1
+        self.entrance = self.stairs[0]  # LED index of the entrance hall
         self.day = BUILT - timedelta(days=1)
         self.month = None
         self.pending = []  # (date, order, action, args) events of this month still to come
@@ -274,15 +276,6 @@ class Building:
         self.friends = {}  # household id -> ids of befriended households in the building
         self.family = []  # (parents' household id, child's household id): a grown-up child living here too
         self.minds_day = None  # the last day whose plans have been taken into everyone's mind
-
-    def _ground_floor(self, widths):
-        """Swap one window of the widest flat for the entrance, in the middle of the building."""
-        widths = list(widths)
-        i = max(range(len(widths)), key=lambda k: (widths[k], -abs(k - len(widths) / 2)))
-        widths[i] -= 1
-        middle = len(widths) // 2
-        widths.insert(middle, 0)
-        return widths
 
     def new_id(self):
         self._next_id += 1

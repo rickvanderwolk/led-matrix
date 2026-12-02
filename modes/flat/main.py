@@ -28,6 +28,7 @@ import days  # noqa: E402
 import fate  # noqa: E402
 import life  # noqa: E402
 import nl  # noqa: E402
+import stairs  # noqa: E402
 import windows  # noqa: E402
 
 matrix = Matrix()
@@ -57,7 +58,7 @@ class Today:
         self.households = {}
         self.notes = []
         self.plans = {}
-        passes = []
+        walks = []
         social = days.social_day(building, day)
         for flat in building.flats:
             plan = days.build_household_day(building, flat, day, self.outside, None, social)
@@ -65,11 +66,9 @@ class Today:
             self.states.update(windows.states(flat, plan, self.outside, day, SEED))
             for w in flat.windows:
                 self.households[w] = flat.household
-            passes += plan["passes"]
+            walks += stairs.walks(flat, plan, day)
             self.notes += [(minute, flat.label, text) for minute, text in plan["notes"]]
-        if building.entrance is not None:
-            self.states[building.entrance] = windows.entrance_states(sorted(passes), self.outside)
-            self.households[building.entrance] = None
+        self.stairwell = stairs.Stairwell(building, walks, SEED)
         self.notes.sort()
 
 
@@ -210,3 +209,13 @@ for frame in matrix.frames(fps=FPS):
         color = (min(255, int(c[0])), min(255, int(c[1])), min(255, int(c[2])))
         drawn[w] = (key, color)
         matrix[w] = color
+
+    # The stairwell, by the second: people walking up and down, the front door
+    second = (now - datetime.combine(today.day, datetime.min.time())).total_seconds() - days.START * 60
+    for w, c in zip(building.stairs, today.stairwell.colors(second, today.outside[i], t)):
+        if celebrating:
+            c = windows.add(c, windows.fireworks(now, t, w) or (0, 0, 0))
+        color = (min(255, int(c[0])), min(255, int(c[1])), min(255, int(c[2])))
+        if drawn.get(w) != color:
+            drawn[w] = color
+            matrix[w] = color

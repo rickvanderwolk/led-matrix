@@ -16,6 +16,7 @@ import days  # noqa: E402
 import fate  # noqa: E402
 import life  # noqa: E402
 import nl  # noqa: E402
+import stairs  # noqa: E402
 import windows  # noqa: E402
 
 DAY = date(2026, 12, 2)
@@ -151,6 +152,62 @@ class MindTest(unittest.TestCase):
             hosts = sorted((round(e[1]), round(e[2])) for v in social.values() for e in v if e[0] == "host")
             guests = sorted((round(e[1]), round(e[2])) for v in social.values() for e in v if e[0] == "visit")
             self.assertEqual(hosts, guests)
+
+
+class StairwellTest(unittest.TestCase):
+    def test_a_column_above_the_front_door(self):
+        b = building()
+        self.assertEqual(len(b.stairs), 8)
+        self.assertEqual(b.entrance, b.stairs[0])
+        self.assertEqual(len({s % 8 for s in b.stairs}), 1)
+        taken = [w for f in b.flats for w in f.windows] + b.stairs
+        self.assertEqual(sorted(taken), list(range(64)))
+
+    def test_walks_climb_floor_by_floor(self):
+        b = building()
+        outside = sky(DAY)
+        social = days.social_day(b, DAY)
+        walks = []
+        for flat in b.flats:
+            walks += stairs.walks(flat, days.build_household_day(b, flat, DAY, outside, None, social), DAY)
+        self.assertTrue(walks)
+        well = stairs.Stairwell(b, [w for w in walks if w[1] == 0 and w[2] >= 3][:1], 8)
+        second, _, top, _ = [w for w in walks if w[1] == 0 and w[2] >= 3][0]
+        firsts = [well.passes[f][0] for f in range(top + 1)]
+        self.assertEqual(firsts, sorted(firsts))
+        self.assertEqual(well.level(0, second + 1), 1.0)
+        self.assertEqual(well.level(top, second - 1), 0.0)
+        self.assertEqual(well.level(top, second + stairs.UP * 1.8 * top + 1), 1.0)
+        self.assertEqual(well.level(top, second + stairs.UP * 1.8 * top + stairs.LANDING_HOLD + 60), 0.0)
+
+    def test_visits_inside_skip_the_front_door(self):
+        class F:
+            floor = 2
+        plan = {"people": {None: [(19 * 60, 21 * 60, "away", "visiting friends in 5.01")]}}
+        walks = stairs.walks(F, plan, DAY)
+        self.assertEqual([(a, b) for _, a, b, _ in walks], [(2, 5), (5, 2)])
+
+
+class TelevisionTest(unittest.TestCase):
+    def test_one_broadcast_for_everyone(self):
+        guide = windows.broadcast(DAY)
+        self.assertEqual(guide["1"][20 * 4], "news")
+        self.assertTrue(all(len(v) == windows.QUARTERS and all(v[q] for q in range(windows.QUARTERS) if k != "sport")
+                            for k, v in guide.items()))
+        for t in (0.0, 3.3, 47.1):
+            self.assertEqual(windows.tv_color("news@1", t, 11), windows.tv_color("news@1", t, 98765))
+
+    def test_the_news_at_eight(self):
+        b = building()
+        outside = sky(DAY)
+        social = days.social_day(b, DAY)
+        i = 20 * 60 + 5 - days.START
+        watching = 0
+        for flat in b.flats:
+            plan = days.build_household_day(b, flat, DAY, outside, None, social)
+            for timeline in windows.states(flat, plan, outside, DAY, 8).values():
+                watching += any(n == "tv:news@1" for n, _ in timeline[i][0])
+        self.assertGreaterEqual(watching, 3)
 
 
 if __name__ == "__main__":

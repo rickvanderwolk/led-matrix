@@ -11,7 +11,7 @@ per flat as a timeline.
 Window timeline, one character per 15 minutes from 04:00:
     .  dark   L lamp   C ceiling light   K kitchen   T TV   S screen   G games   b bedside lamp
     h  hall light (someone up in the night)   p phone   * Christmas tree   c candles
-    n  night light   a aquarium   B bare bulb   W work lights   E entrance
+    n  night light   a aquarium   B bare bulb   W work lights
     ~  closed curtains; a lowercase letter is a light behind closed curtains
 """
 
@@ -26,16 +26,17 @@ import days  # noqa: E402
 import fate  # noqa: E402
 import life  # noqa: E402
 import nl  # noqa: E402
+import stairs  # noqa: E402
 import windows  # noqa: E402
 
 LETTERS = [("bare", "B"), ("work", "W"), ("ceiling", "C"), ("tv:", "T"), ("game", "G"), ("kitchen", "K"),
            ("screen", "S"), ("lamp", "L"), ("bedside", "b"), ("phone", "p"), ("hall", "h"), ("tree:", "*"),
-           ("candles", "c"), ("nightlight", "n"), ("aquarium", "a"), ("entrance", "E")]
+           ("candles", "c"), ("nightlight", "n"), ("aquarium", "a")]
 
 
 def letter(state):
     sources, curtain, net = state
-    names = [name for name, strength in sources if strength >= 0.5 or name in ("entrance",)]
+    names = [name for name, strength in sources if strength >= 0.5]
     for key, ch in LETTERS:
         if any(n.startswith(key) for n in names):
             return ch
@@ -127,11 +128,14 @@ def main():
             for minute, text in plan["notes"]:
                 print(f"      {days.clock(minute)} {text}")
             print()
-    if building.entrance is not None:
-        passes = []
-        for flat in building.flats:
-            passes += days.build_household_day(building, flat, day, outside, None, social)["passes"]
-        print(f"{'':5} {'door':6} {timeline(windows.entrance_states(sorted(passes), outside))}")
+    walks = []
+    for flat in building.flats:
+        walks += stairs.walks(flat, days.build_household_day(building, flat, day, outside, None, social), day)
+    starts = [0] * (days.SPAN // 15)
+    for second, _, _, _ in walks:
+        starts[min(len(starts) - 1, int(second // 900))] += 1
+    print(f"{'':5} {'stairs':6} " + "".join("." if n == 0 else str(min(9, n)) for n in starts)
+          + "  (walks through the stairwell per quarter)")
 
 
 if __name__ == "__main__":

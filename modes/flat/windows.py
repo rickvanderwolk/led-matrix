@@ -6,6 +6,7 @@ whether the curtains are closed. color() turns a state into a color for one fram
 moves: a TV, candles, a Christmas tree, a tube light flickering on.
 """
 
+import functools
 import math
 import random
 
@@ -39,23 +40,92 @@ def intern(state):
     return _interned.setdefault(state, state)
 
 
+# Television: one broadcast for the whole country, so neighbours watching the same channel see the
+# same pictures at the same moment and their windows flicker in step. Streaming is their own.
+CHANNELS = ("1", "2", "3", "rtl", "sbs", "sport")
+CHANNEL_SEEDS = {c: 1009 * (k + 1) for k, c in enumerate(CHANNELS)}
+QUARTERS = 96  # the schedule is per quarter of an hour, from midnight
+
+
+@functools.lru_cache(maxsize=4)
+def broadcast(day):
+    """What's on per channel per quarter of an hour. The same for every building."""
+    rng = random.Random(f"broadcast-{day.toordinal()}")
+    weekend = day.weekday() >= 5
+    guide = {c: [None] * QUARTERS for c in CHANNELS}
+
+    def put(channel, start, end, program):
+        for q in range(int(start * 4), min(QUARTERS, int(end * 4))):
+            guide[channel][q] = program
+
+    for c in ("1", "2", "rtl", "sbs"):
+        hour = 0.0
+        while hour < 24:  # programs of half an hour to two hours
+            length = rng.choice([0.5, 0.5, 1, 1, 1.5, 2])
+            if 1 <= hour < 6:
+                program = "talk" if c != "sbs" else "film"
+            elif c == "1":
+                program = rng.choice(["talk", "talk", "quiz", "series", "nature"]) if hour >= 6 else "film"
+            elif c == "2":
+                program = rng.choice(["nature", "nature", "talk", "quiz", "film"])
+            elif c == "rtl":
+                program = rng.choice(["series", "series", "quiz", "talk", "film"])
+            else:
+                program = rng.choice(["film", "film", "series", "talk"])
+            put(c, hour, hour + length, program)
+            hour += length
+    for hour in (6.5, 7, 7.5, 8, 13, 18, 20, 22):  # the news, on the hour, for everyone at once
+        put("1", hour, hour + (0.5 if hour in (18, 20) else 0.25), "news")
+    put("1", 20.5, 21.5, rng.choice(["series", "nature", "film"]))
+    put("rtl", 19.5, 20, "news")
+    put("rtl", 20, 21, rng.choice(["quiz", "series"]))
+    put("3", 0, 24, "talk")
+    put("3", 6.5, 19.5, "kids")
+    # Football: Wednesday evening, Saturday evening and Sunday afternoon, with half time in the studio
+    kickoff = {2: 21, 5: 20, 6: 14.5}.get(day.weekday())
+    if kickoff is not None:
+        put("sport", kickoff - 0.5, kickoff, "talk")
+        put("sport", kickoff, kickoff + 0.75, "sport")
+        put("sport", kickoff + 0.75, kickoff + 1, "talk")
+        put("sport", kickoff + 1, kickoff + 1.75, "sport")
+        put("sport", kickoff + 1.75, kickoff + 2.25, "talk")
+    if weekend:
+        put("3", 6.5, 11, "kids")
+    return guide
+
+
 def tv_programs(h, day, rng):
-    """What's on in this home tonight, per half hour."""
+    """Which channel this home has on, per quarter of an hour: a favourite, the news, zapping, streaming."""
+    guide = broadcast(day)
+    adults = h.adults(day)
+    young = bool(adults) and min(m.age(day) for m in adults) < 45
+    favourite = ["1", "rtl", "sbs", "2", "1", "rtl"][h.seed % 6]
+    news_watchers = h.seed % 7 < 4
     football = h.seed % 10 < 3
+    streams = 0.5 if young else 0.1
     programs = {}
-    for slot in range(48):
-        hour = slot / 2
-        if 18 <= hour < 18.5 or 20 <= hour < 20.5:
-            choice = "news" if rng.random() < 0.6 else "talk"
-        elif football and day.weekday() in (2, 5, 6) and 18 <= hour < 23 and rng.random() < 0.6:
-            choice = "sport"
-        elif hour >= 23 or hour < 6:
-            choice = rng.choice(["film", "film", "talk", "series"])
-        elif hour < 12:
-            choice = rng.choice(["talk", "news", "quiz"])
+    channel = favourite
+    for q in range(QUARTERS):
+        hour = q / 4
+        if q % 2 == 0:  # decide every half hour whether to stay
+            if football and guide["sport"][q]:
+                channel = "sport"
+            elif news_watchers and guide["1"][q] == "news" and 18 <= hour < 21:
+                channel = "1"
+            elif news_watchers and guide["rtl"][q] == "news" and favourite == "rtl":
+                channel = "rtl"
+            elif rng.random() < (0.35 if channel != favourite else 0.15):
+                if 20 <= hour or hour < 2:
+                    channel = "stream" if rng.random() < streams else rng.choice(["1", "2", "rtl", "sbs", favourite])
+                else:
+                    channel = rng.choice(["1", "2", "rtl", "sbs", favourite, favourite])
+            elif channel == "sport" and not guide["sport"][q]:
+                channel = favourite
+        if channel == "stream":
+            programs[q] = rng.choice(["film", "series"]) if q % 4 == 0 or q - 1 not in programs \
+                else programs[q - 1]
         else:
-            choice = rng.choice(["series", "film", "talk", "quiz", "nature", "series"])
-        programs[slot] = choice
+            programs[q] = f"{guide[channel][q]}@{channel}"
     return programs
 
 
@@ -111,7 +181,7 @@ def states(flat, plan, outside, day, seed):
         for i in range(1, SPAN):
             if (outside[i] < level) != (outside[i - 1] < level):
                 changes.add(i)
-    changes.update(range(0, SPAN, 30))
+    changes.update(range(0, SPAN, 15))  # the TV schedule changes per quarter of an hour
     changes.discard(SPAN)
     changes = sorted(changes)
 
@@ -166,7 +236,11 @@ def states(flat, plan, outside, day, seed):
                     else:
                         main = ("lamp", 1.0)
                     if acts & {"tv", "kids tv"}:
-                        program = "kids" if "kids tv" in acts else programs[(hour * 2 + (minute % 60) // 30) % 48]
+                        quarter = (minute % 1440) // 15
+                        if "kids tv" in acts:
+                            program = "kids@3" if broadcast(day)["3"][quarter] == "kids" else "kids"
+                        else:
+                            program = programs[quarter]
                         sources.append(("tv:" + program, 1.0))
                         main = ("lamp", 0.6) if h.lighting != "bright" else ("ceiling", 0.6)
                     if acts & {"game"}:
@@ -188,7 +262,9 @@ def states(flat, plan, outside, day, seed):
                 if lit:
                     held, held_until = tuple(sources), None  # until 25 minutes after this state ends
                 elif not acts and held and home_awake[i] and held_until is not None and i < held_until:
-                    sources = list(held)
+                    # A TV left on goes on with whatever is on now
+                    now_on = "tv:" + programs[(minute % 1440) // 15]
+                    sources = [(now_on if n.startswith("tv:") and "kids" not in n else n, v) for n, v in held]
                 else:
                     held = None
                 if not anyone_home[i] or not home_awake[i]:
@@ -282,17 +358,6 @@ def bedroom_sources(acts, dark, h):
     return sources
 
 
-def entrance_states(passes, outside):
-    """The entrance hall: a dim night light, bright for a few minutes when someone comes or goes."""
-    from days import START, SPAN
-    level = [0.0] * SPAN
-    for p in passes:
-        for i in range(max(0, p - START), min(SPAN, p - START + 3)):
-            level[i] = 1.0
-    return [intern(((("entrance", 1.0),) if level[i] else (("entrance", 0.2),), 0, False) if outside[i] < 0.3 else ((), 0, False))
-            for i in range(SPAN)]
-
-
 # Colors
 
 def scale(c, f):
@@ -304,7 +369,13 @@ def add(a, b):
 
 
 def tv_color(program, t, seed):
-    """A TV seen from across the street: every kind of program has its own light and rhythm."""
+    """
+    A TV seen from across the street: every kind of program has its own light and rhythm. A
+    broadcast ("news@1") looks the same in every home tuned to it; a stream follows the home's seed.
+    """
+    if "@" in program:
+        program, channel = program.split("@")
+        seed = CHANNEL_SEEDS[channel]
     cut = {"news": 9, "talk": 7, "sport": 12, "film": 4, "series": 5, "quiz": 3, "nature": 8, "kids": 2}[program]
     shot = int((t + seed % 97) / cut + 0.6 * math.sin(t * 0.37 + seed))
     r = random.Random(shot * 7919 + seed)
@@ -385,8 +456,6 @@ def color(state, h, w, t, outside, curtain_shown, since_kitchen):
             c = BARE_BULB
         elif name == "work":
             c = WORK_LIGHT
-        elif name == "entrance":
-            c = scale(ENTRANCE, 0.85)
         else:
             continue
         light = add(light, scale(c, strength))

@@ -291,7 +291,7 @@ def build_household_day(building, flat, day, sky, previous_ends=None, social=Non
     Plans for everyone in a flat for one plan day.
 
     Returns {"people": {person: [(start, end, place, activity)]}, "notes": [(minute, text)],
-             "passes": [minutes someone used the entrance], "ends": {person.id: carry-over}}
+             "ends": {person.id: carry-over}}
     """
     h = flat.household
     if h is None:
@@ -477,23 +477,15 @@ def build_household_day(building, flat, day, sky, previous_ends=None, social=Non
                 skel[m].bed += 45
 
     people = {}
-    passes = []
     for m in members:
         segments = person_day(m, h, flat, day, skel[m], dinner, evening, previous_ends, notes, rng)
         segments = with_night_wakes(segments, night_wakes(m, h, day, segments, rng), flat, h)
         people[m] = segments
-        # Everyone going in or out uses the front door
-        for start, end, place, activity in segments:
-            if place == "away":
-                if start > START:
-                    passes.append(start)
-                if end < END:
-                    passes.append(end)
     supervise(people, day, notes, rng)
     if moving_day:
         notes.append((9 * 60, "moving day"))
     ends = {m.id: _carry(people[m]) for m in members}
-    return {"people": people, "notes": sorted(notes), "passes": sorted(set(int(p) for p in passes)),
+    return {"people": people, "notes": sorted(notes),
             "ends": ends, "dinner": dinner, "evening": evening, "moving": moving_day, "ctx": ctx}
 
 
@@ -838,9 +830,8 @@ def vacant_day(building, flat, day):
     rng = rng_for(v.get("seed", 0), day.toordinal(), salt(day))
     segments = []
     notes = []
-    passes = []
     if not v:
-        return {"people": {}, "vacant": segments, "notes": notes, "passes": passes, "ends": {}}
+        return {"people": {}, "vacant": segments, "notes": notes, "ends": {}}
     weekend = day.weekday() >= 5
     if day < v["clearing"] and v["reason"] in ("death", "care"):
         if weekend and rng.random() < 0.7 or not weekend and rng.random() < 0.15:
@@ -859,9 +850,7 @@ def vacant_day(building, flat, day):
             start = rng.choice([rng.uniform(10 * 60, 16 * 60), rng.uniform(18 * 60, 19 * 60 + 30)])
             segments.append((start, start + rng.uniform(15, 35), "viewing"))
             notes.append((start, "a viewing"))
-    for start, end, _ in segments:
-        passes += [int(start), int(end)]
-    return {"people": {}, "vacant": segments, "notes": notes, "passes": passes, "ends": {}}
+    return {"people": {}, "vacant": segments, "notes": notes, "ends": {}}
 
 
 def social_day(building, day):

@@ -1,6 +1,6 @@
 # Flat
 
-An apartment building seen from across the street. Every LED is a window: eight floors of flats with one to three windows each, and the entrance hall on the ground floor.
+An apartment building seen from across the street. Every LED is a window: eight floors of flats with one to three windows each, and a stairwell running up the facade above the front door.
 
 The building runs on the real clock and has a history. People moved in when it was finished in 1974; since then they have found partners, had children, grown old, moved away and died, and new people moved in. At startup that history is played month by month up to today, so the building is always the same for the same seed.
 
@@ -11,6 +11,8 @@ Every household has its own rhythm, and every person their own work, commute, be
 - Lights only go on when it's dark enough, so the seasons and the weather show: lamps at 16:30 on a grey December afternoon, none at 18:00 in June.
 - The calendar: weekends, Dutch public holidays and school holidays, two weeks of darkness when a family is on holiday, Sinterklaas, Christmas trees, New Year's Eve with fireworks reflected in the windows.
 - Life over the years: moving day with bare bulbs, a flat being renovated, a viewing, a newborn, a child's night light.
+- The stairwell works by the second. Every landing has a motion-sensor light, so someone coming home shows as a light climbing from the front door floor by floor, and a moment later their window comes on. Older residents take the stairs more slowly, children run. Neighbours visiting each other walk from landing to landing without using the front door.
+- There is one TV broadcast for everyone: a few channels with their own schedule, the news at eight, football on Wednesday and weekend evenings with half time in the studio. Homes tuned to the same channel flicker in step; streaming is their own.
 
 People also carry their days with them. Short nights add up, and someone who is tired goes to bed early or sleeps in at the weekend. Overtime in a busy week builds stress (later to bed, more restless nights), a free day or a holiday lets it go. Someone who hasn't seen anyone for a while goes out sooner or has people over; after an illness come a few quiet days. Neighbours become friends and visit each other, and a grown-up child sometimes moves into an empty flat a few floors up and comes to dinner.
 
