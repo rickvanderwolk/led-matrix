@@ -1,0 +1,386 @@
+"""
+From who is where to what the windows look like.
+
+states() turns a flat's day plan into a state per window per minute: which lights are on,
+whether the curtains are closed. color() turns a state into a color for one frame, with what
+moves: a TV, candles, a Christmas tree, a tube light flickering on.
+"""
+
+import math
+import random
+
+import nl
+
+KITCHEN = (215, 225, 255)
+HALL = (255, 170, 90)
+PHONE = (70, 100, 220)
+SCREEN = (90, 120, 230)
+CANDLE = (255, 110, 20)
+AQUARIUM = (30, 120, 255)
+NIGHT_LIGHT = (255, 120, 40)
+BARE_BULB = (255, 225, 170)
+WORK_LIGHT = (235, 240, 255)
+ENTRANCE = (255, 190, 110)
+DAY_GLASS = (16, 16, 24)
+NET_CURTAIN = (34, 33, 30)  # net curtains catch the daylight
+TREE_COLORS = [(255, 30, 20), (40, 255, 50), (255, 190, 20), (50, 80, 255), (255, 60, 200)]
+FIREWORKS = [(255, 60, 30), (60, 255, 90), (255, 220, 80), (120, 120, 255), (255, 80, 220)]
+
+AWAKE_LIVING = {"breakfast", "cook", "eat", "dishes", "kitchen", "relax", "read", "tv", "kids tv", "screen",
+                "game", "work", "homework", "play", "ill", "chores", "party", "festive", "guests", "water"}
+BRIGHT_TASKS = {"breakfast", "cook", "eat", "dishes", "kitchen", "work", "homework", "chores", "party", "festive",
+                "guests"}
+
+_interned = {}
+
+
+def intern(state):
+    return _interned.setdefault(state, state)
+
+
+def tv_programs(h, day, rng):
+    """What's on in this home tonight, per half hour."""
+    football = h.seed % 10 < 3
+    programs = {}
+    for slot in range(48):
+        hour = slot / 2
+        if 18 <= hour < 18.5 or 20 <= hour < 20.5:
+            choice = "news" if rng.random() < 0.6 else "talk"
+        elif football and day.weekday() in (2, 5, 6) and 18 <= hour < 23 and rng.random() < 0.6:
+            choice = "sport"
+        elif hour >= 23 or hour < 6:
+            choice = rng.choice(["film", "film", "talk", "series"])
+        elif hour < 12:
+            choice = rng.choice(["talk", "news", "quiz"])
+        else:
+            choice = rng.choice(["series", "film", "talk", "quiz", "nature", "series"])
+        programs[slot] = choice
+    return programs
+
+
+def states(flat, plan, outside, day, seed):
+    """
+    A state per window per minute of the plan day (1440 minutes from 04:00). A state is a
+    tuple: (sources, curtain, net) where sources is a tuple of (name, strength).
+    """
+    from days import START, SPAN
+    h = flat.household
+    rooms = flat.rooms
+    out = {w: [None] * SPAN for w in flat.windows}
+    rng = random.Random(f"{seed}-windows-{flat.label}-{day.toordinal()}")
+
+    if h is None:
+        segments = plan.get("vacant", [])
+        for i in range(SPAN):
+            minute = START + i
+            sources = ()
+            for start, end, what in segments:
+                if start <= minute < end:
+                    if what == "renovation":
+                        sources = (("work", 1.0),)
+                    elif outside[i] < 0.35:
+                        sources = (("bare", 1.0),)
+            state = intern((sources, 0, False))
+            for w in flat.windows:
+                out[w][i] = state
+        return out
+
+    # Who is where, minute by minute
+    occupancy = {room: [[] for _ in range(SPAN)] for room in set(rooms)}
+    home_awake = [False] * SPAN
+    anyone_home = [False] * SPAN
+    for person, segments in plan["people"].items():
+        for start, end, place, activity in segments:
+            a, b = max(0, int(start) - START), min(SPAN, int(end) - START)
+            if place != "away":
+                for i in range(a, b):
+                    anyone_home[i] = True
+                    if activity not in ("sleep", "sleep_day"):
+                        home_awake[i] = True
+            if place in occupancy:
+                cells = occupancy[place]
+                entry = (activity, person)
+                for i in range(a, b):
+                    cells[i].append(entry)
+
+    threshold = 0.28 + (h.seed % 100) / 400  # how dark before the lights go on
+    programs = tv_programs(h, day, rng)
+    christmas = nl.christmas_season(day)
+    candle_season = day.month in (10, 11, 12, 1, 2, 3)
+    new_home = flat.moved_in is not None and (day - flat.moved_in).days < 14
+    moving = plan.get("moving")
+    habit = "never" if new_home else h.curtains
+    on_vacation = plan["ctx"]["vacation"] if plan.get("ctx") else False
+    open_delay = rng.uniform(2, 25)
+    close_delay = rng.uniform(2, 20)
+    bedroom_closed_by_day = h.seed % 10 < 3
+    opens_early = h.seed % 10 >= 3  # most people open the curtains in the morning, light or not
+
+    for w, room in zip(flat.windows, rooms):
+        cells = occupancy[room]
+        living_like = room in ("living", "studio")
+        curtain = 1 if outside[0] < 0.25 and habit in ("dusk", "tv", "always") else 0
+        if not living_like:
+            curtain = 1 if any(a in ("sleep", "sleep_day") for a, _ in cells[0]) and habit != "never" else 0
+        if habit == "always":
+            curtain = 1
+        closing_at = opening_at = None
+        held = None  # the living room stays lit for a while when someone just stepped out of it
+        held_until = -1
+        for i in range(SPAN):
+            minute = START + i
+            hour = (minute // 60) % 24
+            dark = outside[i] < threshold
+            here = cells[i]
+            acts = {a for a, _ in here if a not in ("sleep", "sleep_day")}
+            sleepers = [p for a, p in here if a in ("sleep", "sleep_day")]
+            sources = []
+
+            if living_like:
+                main = None
+                if acts & {"party", "festive", "guests"}:
+                    sources += [("ceiling", 1.0), ("lamp", 1.0)]
+                    if candle_season or "festive" in acts:
+                        sources.append(("candles", 1.0))
+                elif acts - {"water"}:
+                    tasks = acts & BRIGHT_TASKS
+                    if h.lighting == "bright" or (h.lighting == "mixed" and tasks):
+                        main = ("ceiling", 1.0)
+                    else:
+                        main = ("lamp", 1.0)
+                    if acts & {"tv", "kids tv"}:
+                        program = "kids" if "kids tv" in acts else programs[(hour * 2 + (minute % 60) // 30) % 48]
+                        sources.append(("tv:" + program, 1.0))
+                        main = ("lamp", 0.6) if h.lighting != "bright" else ("ceiling", 0.6)
+                    if acts & {"game"}:
+                        sources.append(("game", 1.0))
+                    if acts & {"screen", "work"}:
+                        sources.append(("screen", 1.0))
+                    if candle_season and h.candles and 17 <= hour < 23 and acts & {"relax", "tv", "eat", "read"}:
+                        sources.append(("candles", 0.8))
+                    if dark and main:
+                        sources.append(main)
+                    if acts & {"cook", "breakfast", "dishes", "kitchen"} and dark:
+                        sources.append(("kitchen", 1.0))
+                elif "water" in acts:
+                    sources.append(("kitchen", 0.5))
+                if room == "studio":
+                    sources += bedroom_sources(acts, dark, h)
+                # Stepping out to the bathroom or the kitchen at the back: the lights stay on
+                if sources and acts - {"water"}:
+                    held, held_until = tuple(sources), i + 25
+                elif not acts and held and home_awake[i] and i < held_until:
+                    sources = list(held)
+                else:
+                    held = None
+                if not anyone_home[i] or not home_awake[i]:
+                    if h.away_lamp and dark and 17 <= hour < 23 and not anyone_home[i]:
+                        sources.append(("lamp", 0.7))
+                    if h.night_light and anyone_home[i] and dark and (hour >= 22 or hour < 6):
+                        sources.append(("lamp", 0.25))
+                if christmas and h.tree and dark and (home_awake[i] or (h.tree_timer and 16 <= hour < 23)):
+                    sources.append(("tree:" + h.tree, 1.0))
+                if h.aquarium and 8 <= hour < 22:
+                    sources.append(("aquarium", 1.0))
+            else:
+                sources += bedroom_sources(acts, dark, h)
+                if room == "kids" and sleepers and any(p.age(day) < 6 for p in sleepers) and dark:
+                    sources.append(("nightlight", 1.0))
+
+            if moving and 9 <= hour < 24 and dark:
+                sources = [("bare", 1.0)]
+
+            # Curtains
+            if habit == "always" or on_vacation and h.close_on_vacation:
+                curtain = 1
+            elif habit == "never":
+                curtain = 0
+            elif living_like:
+                wants_closed = dark and home_awake[i] and (habit == "dusk" or acts & {"tv", "kids tv"} or curtain)
+                if room == "studio" and sleepers:
+                    wants_closed = True
+                if not curtain and wants_closed:
+                    closing_at = closing_at if closing_at is not None else i + close_delay
+                    if i >= closing_at:
+                        curtain, closing_at = 1, None
+                elif curtain and home_awake[i] and not sleepers and \
+                        (outside[i] > 0.15 or opens_early and acts & {"breakfast", "relax", "tv", "kids tv", "play"}):
+                    opening_at = opening_at if opening_at is not None else i + open_delay
+                    if i >= opening_at:
+                        curtain, opening_at = 0, None
+            else:
+                if sleepers or acts & {"undress"} or (dark and acts):
+                    curtain = 1
+                elif curtain and not bedroom_closed_by_day and outside[i] > 0.15 and anyone_home[i]:
+                    opening_at = opening_at if opening_at is not None else i + open_delay
+                    if i >= opening_at:
+                        curtain, opening_at = 0, None
+
+            net = h.net_curtains and living_like
+            out[w][i] = intern((tuple(sorted(set(sources))), curtain, net))
+    return out
+
+
+def bedroom_sources(acts, dark, h):
+    sources = []
+    if acts & {"dress", "undress", "play", "chores"} and dark:
+        sources.append(("ceiling", 0.9))
+    if "read" in acts:
+        sources.append(("bedside", 1.0))
+    if "phone" in acts:
+        sources.append(("phone", 1.0))
+    if "toilet" in acts:
+        sources.append(("hall", 1.0))
+    if "baby" in acts:
+        sources.append(("bedside", 0.6))
+    if acts & {"work", "screen", "homework"}:
+        sources.append(("screen", 1.0))
+        if dark:
+            sources.append(("lamp", 0.7))
+    if "game" in acts:
+        sources.append(("game", 1.0))
+        if dark and h.seed % 2:
+            sources.append(("lamp", 0.4))
+    if "ill" in acts and dark:
+        sources.append(("bedside", 1.0))
+    return sources
+
+
+def entrance_states(passes, outside):
+    """The entrance hall: a dim night light, bright for a few minutes when someone comes or goes."""
+    from days import START, SPAN
+    level = [0.0] * SPAN
+    for p in passes:
+        for i in range(max(0, p - START), min(SPAN, p - START + 3)):
+            level[i] = 1.0
+    return [intern(((("entrance", 1.0),) if level[i] else (("entrance", 0.2),), 0, False) if outside[i] < 0.3 else ((), 0, False))
+            for i in range(SPAN)]
+
+
+# Colors
+
+def scale(c, f):
+    return (c[0] * f, c[1] * f, c[2] * f)
+
+
+def add(a, b):
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def tv_color(program, t, seed):
+    """A TV seen from across the street: every kind of program has its own light and rhythm."""
+    cut = {"news": 9, "talk": 7, "sport": 12, "film": 4, "series": 5, "quiz": 3, "nature": 8, "kids": 2}[program]
+    shot = int((t + seed % 97) / cut + 0.6 * math.sin(t * 0.37 + seed))
+    r = random.Random(shot * 7919 + seed)
+    shimmer = 0.92 + 0.08 * math.sin(t * 7.3 + seed)
+    if program == "news":
+        base = r.choice([(140, 165, 255), (150, 170, 255), (210, 190, 170), (120, 150, 200)])
+        level = r.uniform(0.75, 0.95)
+    elif program == "sport":
+        base = r.choice([(80, 190, 100), (90, 200, 110), (150, 170, 180)])
+        level = r.uniform(0.7, 0.85)
+    elif program == "film":
+        base = r.choice([(60, 80, 160), (140, 110, 90), (40, 60, 90), (200, 160, 120), (90, 120, 200)])
+        level = r.uniform(0.25, 0.85)
+    elif program == "kids":
+        base = r.choice([(255, 80, 40), (60, 200, 255), (255, 220, 40), (120, 255, 80), (230, 90, 255)])
+        level = r.uniform(0.7, 1.0)
+    elif program == "quiz":
+        base = r.choice([(90, 60, 255), (40, 120, 255), (255, 190, 60), (170, 80, 255)])
+        level = r.uniform(0.7, 1.0)
+    elif program == "nature":
+        base = r.choice([(60, 160, 90), (70, 140, 200), (150, 160, 80), (40, 90, 160)])
+        level = r.uniform(0.5, 0.85)
+    else:  # talk, series
+        base = r.choice([(220, 170, 140), (150, 160, 230), (200, 180, 160), (110, 130, 200)])
+        level = r.uniform(0.5, 0.9)
+    return scale(base, level * shimmer)
+
+
+def hue(h):
+    h = (h % 1) * 6
+    i = int(h)
+    f = h - i
+    return [(255, 255 * f, 0), (255 * (1 - f), 255, 0), (0, 255, 255 * f),
+            (0, 255 * (1 - f), 255), (255 * f, 0, 255), (255, 0, 255 * (1 - f))][i % 6]
+
+
+def color(state, h, w, t, outside, curtain_shown, since_kitchen):
+    """The color of one window in one frame (floats, not yet clamped)."""
+    sources, curtain, net = state
+    seed = (h.seed if h else 0) + w * 131
+    light = (0.0, 0.0, 0.0)
+    for name, strength in sources:
+        if name == "ceiling":
+            c = scale(h.ceiling, 0.8)
+        elif name == "lamp":
+            c = scale(h.lamp, 0.55)
+        elif name == "kitchen":
+            c = scale(KITCHEN, 0.6)
+            if since_kitchen < 0.7 and int(since_kitchen * 14) % 3 == 1:  # a tube flickering on
+                c = scale(c, 0.15)
+        elif name == "bedside":
+            c = scale(h.lamp, 0.3)
+        elif name == "hall":
+            c = scale(HALL, 0.1)
+        elif name == "phone":
+            c = scale(PHONE, 0.12 + 0.03 * math.sin(t * 2 + seed))
+        elif name == "screen":
+            c = scale(SCREEN, 0.3 + 0.02 * math.sin(t * 0.5 + seed))
+        elif name == "game":
+            c = scale(hue(t * 0.04 + seed * 0.01), 0.35)
+            c = add(c, scale(random.Random(int(t * 3) + seed).choice(TREE_COLORS), 0.15))
+        elif name.startswith("tv:"):
+            c = scale(tv_color(name[3:], t, seed), 0.55)
+        elif name == "candles":
+            flicker = 0.75 + 0.15 * math.sin(t * 11 + seed) + 0.1 * math.sin(t * 17.3 + seed * 2)
+            c = scale(CANDLE, 0.22 * flicker)
+        elif name.startswith("tree:"):
+            if name == "tree:colored":
+                k = int(t / 1.3 + seed) % len(TREE_COLORS)
+                c = add(scale(TREE_COLORS[k], 0.2), scale(TREE_COLORS[(k + 2) % len(TREE_COLORS)], 0.12))
+            else:
+                c = scale((255, 160, 50), 0.25 * (0.85 + 0.15 * math.sin(t * 1.7 + seed)))
+        elif name == "aquarium":
+            c = scale(AQUARIUM, 0.2)
+        elif name == "nightlight":
+            c = scale(NIGHT_LIGHT, 0.06)
+        elif name == "bare":
+            c = BARE_BULB
+        elif name == "work":
+            c = WORK_LIGHT
+        elif name == "entrance":
+            c = scale(ENTRANCE, 0.85)
+        else:
+            continue
+        light = add(light, scale(c, strength))
+
+    # Curtains: closed ones glow in their own color, net curtains soften and whiten the light
+    if h is not None and curtain_shown > 0:
+        cc = h.curtain_color
+        through = (light[0] * cc[0] / 255 * 0.35, light[1] * cc[1] / 255 * 0.35, light[2] * cc[2] / 255 * 0.35)
+        light = add(scale(light, 1 - curtain_shown), scale(through, curtain_shown))
+    if net:
+        bright = (light[0] + light[1] + light[2]) / 3
+        light = add(scale(light, 0.65), (bright * 0.12, bright * 0.12, bright * 0.12))
+
+    # Daylight on the glass: reflections hide what's inside
+    glass = scale(DAY_GLASS, outside * (0.85 + 0.3 * ((w * 37) % 7) / 7))
+    if h is not None and curtain_shown > 0:
+        glass = add(glass, scale(h.curtain_color, 0.05 * outside * curtain_shown))
+    if net:
+        glass = add(glass, scale(NET_CURTAIN, outside))
+    return add(glass, scale(light, 1 - 0.55 * outside))
+
+
+def fireworks(now, t, w):
+    """The first half hour of the new year: fireworks reflected in every window."""
+    if not (now.month == 1 and now.day == 1 and now.hour == 0 and now.minute < 30):
+        return None
+    burst = int(t * 1.3)
+    r = random.Random(burst)
+    cx, cy = r.uniform(-2, 9), r.uniform(-3, 3)
+    x, y = w % 8, w // 8
+    fade = 1 - (t * 1.3 - burst)
+    near = max(0.0, 1 - math.hypot(x - cx, y - cy) / 7)
+    return scale(r.choice(FIREWORKS), near * fade * 0.8)
