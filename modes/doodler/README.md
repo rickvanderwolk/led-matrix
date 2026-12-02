@@ -9,7 +9,7 @@ hue    = x + t * 0.5
 bright = abs(sin(d - t * 2))
 ```
 
-While one artwork is shown, the next is made: 40 candidates are drawn off screen and scored, and the best one fades in after the current one. Most new works are variations on works from the gallery, so the gallery slowly drifts towards a style of its own.
+While one artwork is shown, the next is made: 40 candidates are drawn off screen and scored, and the best one fades in after the current one. Most new works are variations on works from the gallery; every fifth work is only new ideas, so new families keep coming. The next work should also look unlike the last few, and come from another family than the last two.
 
 For now the formulas come from chance and small mutations. A small language model writing them (through a grammar, so the output is always a valid formula) is the next step.
 
@@ -30,11 +30,17 @@ For now the formulas come from chance and small mutations. A small language mode
 
 ## The score
 
-From 0 to 10, measured at a few moments of the artwork's life: not too dark or too bright, enough contrast, shapes rather than noise, neighbouring pixels of similar colour, and movement that is neither still nor flickering. The parts are multiplied, so an artwork that is still, dark or noisy scores close to 0 however well it does otherwise.
+From 0 to 10, measured at a few moments of the artwork's life. Three parts, multiplied:
+
+- **Quality**, the same for every doodler: it moves (but does not flicker), is not dark or flat, shows shapes rather than noise, and neighbouring pixels have similar colours.
+- **Taste**: how close the artwork comes to what this doodler likes now: how bright, how fast, how many colours, big or fine shapes, and a favourite colour. Every doodler starts with a random taste, and the taste drifts a little with every artwork, so it goes through periods and two doodlers grow apart.
+- **Simplicity**: short formulas win from long ones.
 
 ## The gallery
 
-The best 24 works are saved in `doodler.gallery.json` next to `config.json`, with their score and the number of the work they are a variation of. The log shows every work as it starts, for example `#7 (after #5) score 5.8: hue = ...`.
+`doodler.gallery.json` next to `config.json` holds the taste and the best 24 works (at most 3 per family), with the number of the work each is a variation of. Works are ranked by their score under the current taste and lose a little with age (half after about 170 works), so old favourites make room when the taste moves on. Delete the file to start a new doodler.
+
+The log shows every work as it starts, for example `#7 (after #5) score 5.8: hue = ...`, and the taste every 20 works.
 
 ## Settings
 

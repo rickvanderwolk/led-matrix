@@ -18,7 +18,7 @@ import re
 VARIABLES = ("x", "y", "d", "a", "t")
 FUNCTIONS = {"sin": 1, "cos": 1, "abs": 1, "mod": 2, "min": 2, "max": 2, "noise": 3}
 OPERATORS = ("+", "-", "*", "/")
-MAX_NODES = 40  # longer formulas are refused: slow to draw, and rarely better
+MAX_NODES = 30  # longer formulas are refused: slow to draw, and rarely better
 
 
 class FormulaError(ValueError):

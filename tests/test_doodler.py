@@ -73,5 +73,37 @@ class ArtTest(unittest.TestCase):
             self.assertEqual(art.Gallery(path).works, [])
 
 
+class TasteTest(unittest.TestCase):
+    def test_drift_stays_in_range(self):
+        rng = random.Random(5)
+        taste = art.Taste(rng=rng)
+        for _ in range(5000):
+            taste.drift(rng)
+            for name, (low, high, _) in art.Taste.RANGES.items():
+                self.assertTrue(low <= taste.values[name] <= high, name)
+
+    def test_taste_changes_the_score(self):
+        calm = art.Artwork("d + 6", "abs(sin(d - t * 0.5))")
+        slow = art.Taste({"speed": 0.02, "bright": 0.5, "colourful": 0.1, "grain": 0.6, "hue": 0.6})
+        fast = art.Taste({"speed": 0.12, "bright": 0.2, "colourful": 0.6, "grain": 0.9, "hue": 0.1})
+        self.assertGreater(art.judge(calm, slow), art.judge(calm, fast))
+
+    def test_gallery_keeps_its_taste(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "gallery.json")
+            gallery = art.Gallery(path)
+            gallery.add(art.Artwork("t", "sin(d - t)", number=gallery.next_number(), family=1))
+            self.assertEqual(art.Gallery(path).taste.values, gallery.taste.values)
+
+    def test_old_works_make_room(self):
+        with tempfile.TemporaryDirectory() as folder:
+            gallery = art.Gallery(os.path.join(folder, "gallery.json"))
+            old = art.Artwork("d + 6", "abs(sin(d - t * 2))", number=1, family=1)
+            gallery.add(old)
+            before = gallery.standing(old)
+            gallery.made += 300
+            self.assertLess(gallery.standing(old), before / 2)
+
+
 if __name__ == "__main__":
     unittest.main()
