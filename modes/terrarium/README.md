@@ -4,7 +4,7 @@ A small piece of the world seen from the side, like a slice through a snow globe
 
 ## Settings
 
-In `config.json`, under `"modes": {"terrarium": {...}}`:
+In `config.json`, under `"mode_settings": {"terrarium": {...}}`:
 
 - `day_minutes`: length of a day and night in minutes (default 20)
 - `season_minutes`: length of a season in minutes (default 480)

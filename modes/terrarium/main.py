@@ -27,24 +27,12 @@ real rules: nothing is scripted and nothing is rescued.
   the sun when it comes out after rain.
 """
 
-import os
-import json
 import math
 import random
-import time
-import board
-import neopixel
+from core import Matrix
 
-CONFIG_PATH = os.environ.get("LEDMATRIX_CONFIG", "config.json")
-with open(CONFIG_PATH) as f:
-    config = json.load(f)
-
-LED_COUNT = 64
-PIN = board.D18
-BRIGHTNESS = config.get("brightness", 0.2)
-settings = config.get("modes", {}).get("terrarium", {})
-
-pixels = neopixel.NeoPixel(PIN, LED_COUNT, brightness=BRIGHTNESS, auto_write=False)
+matrix = Matrix()
+settings = matrix.settings
 
 W = H = 8
 FPS = 11  # frames drawn per second: everything in the air and the wind moves at this calm pace
@@ -1622,44 +1610,48 @@ class World:
 
 # The LEDs only have whole steps, and at a low brightness a dark color has just a few of them:
 # round to the nearest step instead of always down, so dim colors keep their shade.
-STEPS = int(255 * BRIGHTNESS)
-STEP_VALUE = []  # the value to send for each step the LED receives after the library dims it
-for step in range(STEPS + 1):
-    value = int(step / BRIGHTNESS)
-    while value < 255 and int(value * BRIGHTNESS) < step:
-        value += 1
-    STEP_VALUE.append(value)
+# The brightness can change while running (set times in the config), so the table is rebuilt then.
+_steps = {}
+
+
+def step_values(brightness):
+    """The value to send for each step the LED receives after the library dims it."""
+    if brightness not in _steps:
+        values = []
+        for step in range(int(255 * brightness) + 1):
+            value = int(step / brightness)
+            while value < 255 and int(value * brightness) < step:
+                value += 1
+            values.append(value)
+        _steps.clear()
+        _steps[brightness] = values
+    return _steps[brightness]
 
 
 def show(canvas):
+    brightness = matrix.brightness
+    if brightness <= 0:
+        return  # the LEDs are off; nothing to round
+    values = step_values(brightness)
+    top = len(values) - 1
     for i, color in enumerate(canvas):
-        pixels[i] = [STEP_VALUE[min(STEPS, int(c * BRIGHTNESS + 0.5))] for c in color]
-    pixels.show()
+        matrix[i] = tuple(values[min(top, int(c * brightness + 0.5))] for c in color)
 
 
 world = World()
 print(f"Start: {world.season()}, {world.temperature():.0f}°")
-frame = 0
 ticks = 0
+frame = 0
 previous = current = world.render(frame)
-due = time.monotonic()
-try:
-    while True:
+# The LEDs show SHOWN_PER_FRAME frames for every frame drawn, fading from one to the next
+for shown in matrix.frames(fps=FPS * SHOWN_PER_FRAME):
+    k = shown % SHOWN_PER_FRAME + 1
+    if k == 1:
         while ticks <= frame / FRAMES_PER_TICK:
             world.step()
             ticks += 1
         frame += 1
         previous, current = current, world.render(frame)
-        for k in range(1, SHOWN_PER_FRAME + 1):
-            t = k / SHOWN_PER_FRAME
-            show([(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
-                  for a, b in zip(previous, current)])
-            due += 1 / (FPS * SHOWN_PER_FRAME)
-            wait = due - time.monotonic()
-            if wait > 0:
-                time.sleep(wait)
-            elif wait < -0.5:
-                due = time.monotonic()  # fell behind: don't rush to catch up
-except KeyboardInterrupt:
-    pixels.fill((0, 0, 0))
-    pixels.show()
+    t = k / SHOWN_PER_FRAME
+    show([(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
+          for a, b in zip(previous, current)])

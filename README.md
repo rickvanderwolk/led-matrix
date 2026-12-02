@@ -57,6 +57,7 @@ You're all set, the LED matrix will start automatically.
 - [ntfy-sh](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/ntfy-sh) - Remote control via ntfy.sh
 - [pathfinder](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/pathfinder) - Pathfinding algorithm visualization
 - [pixels-fighting](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/pixels-fighting) - Color battle simulation
+- [terrarium](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/terrarium) - A side view of a living landscape with sky, weather and animals
 
 <a id="change-mode"></a>
 ## Change mode

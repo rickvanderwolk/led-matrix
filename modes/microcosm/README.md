@@ -6,7 +6,7 @@ Like looking into a snow globe: dark nights lit by the moon, fireflies on warm s
 
 ## Settings
 
-In `config.json`, under `"modes": {"microcosm": {...}}`:
+In `config.json`, under `"mode_settings": {"microcosm": {...}}`:
 
 - `day_minutes`: length of a day and night in minutes (default 20)
 - `season_minutes`: length of a season in minutes (default 480: a year takes 32 hours, so the seasons come at a different time every day)

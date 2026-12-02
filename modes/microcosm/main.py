@@ -42,24 +42,12 @@ rescued: whatever disappears can come back, but only when the conditions allow i
   half a year, and on damp nights its wood glows faintly with foxfire.
 """
 
-import os
-import json
 import math
 import random
-import time
-import board
-import neopixel
+from core import Matrix
 
-CONFIG_PATH = os.environ.get("LEDMATRIX_CONFIG", "config.json")
-with open(CONFIG_PATH) as f:
-    config = json.load(f)
-
-LED_COUNT = 64
-PIN = board.D18
-BRIGHTNESS = config.get("brightness", 0.2)
-settings = config.get("modes", {}).get("microcosm", {})
-
-pixels = neopixel.NeoPixel(PIN, LED_COUNT, brightness=BRIGHTNESS, auto_write=False)
+matrix = Matrix()
+settings = matrix.settings
 
 W = H = 8
 FPS = 12
@@ -1360,22 +1348,10 @@ class World:
         self.drops = [d for d in self.drops if d[1] < H]
 
 
-def show(canvas):
-    for i, color in enumerate(canvas):
-        pixels[i] = color
-    pixels.show()
-
-
 world = World()
 print(f"Start: {world.season()}, {world.temperature():.0f}°")
-frame = 0
-try:
-    while True:
-        if frame % FRAMES_PER_TICK == 0:
-            world.step()
-        show(world.render(frame))
-        frame += 1
-        time.sleep(1 / FPS)
-except KeyboardInterrupt:
-    pixels.fill((0, 0, 0))
-    pixels.show()
+for frame in matrix.frames(fps=FPS):
+    if frame % FRAMES_PER_TICK == 0:
+        world.step()
+    for i, color in enumerate(world.render(frame)):
+        matrix[i] = color
