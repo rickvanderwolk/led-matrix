@@ -4,10 +4,14 @@ The doodler at work: makes candidates, judges them under its taste and picks the
 Kept apart from main.py so it runs without LEDs (tests, simulations).
 """
 
+import os
+import queue
 import random
+import time
 
 import art
 import formula
+import media
 
 
 class Studio:
@@ -23,29 +27,31 @@ class Studio:
         self.recent_families = []
 
     def candidate(self, explore=False):
-        """A new artwork: a variation on a gallery work, or something new."""
+        """A new artwork: a variation on a gallery work, a cross of two, or something new."""
         rng, works = self.rng, self.gallery.works
         if works and not explore and rng.random() < self.variation:
-            parent = rng.choices(works, [max(0.1, self.gallery.standing(w)) for w in works])[0]
-            hue, bright = parent.hue_tree, parent.bright_tree
-            roll = rng.random()
-            if roll < 0.45:
-                hue = formula.mutate(hue, rng)
-            elif roll < 0.9:
-                bright = formula.mutate(bright, rng)
+            weights = [max(0.1, self.gallery.standing(w)) for w in works]
+            parent = rng.choices(works, weights)[0]
+            others = [w for w in works if (w.family or w.number) != (parent.family or parent.number)]
+            if others and rng.random() < 0.2:
+                genes = media.cross_genes(parent.genes, rng.choice(others).genes, rng)
             else:
-                hue, bright = formula.mutate(hue, rng), formula.mutate(bright, rng)
-            return art.Artwork(hue, bright, parent=parent.number, family=parent.family or parent.number)
-        # A base colour of its own, as part of the formula: sin and cos alone stay close to red
-        hue = ("op", "+", formula.random_tree(rng, rng.choice((2, 3, 3))), ("num", round(rng.uniform(0, 10), 1)))
-        return art.Artwork(hue, formula.random_bright(rng))
+                genes = media.mutate_genes(parent.genes, rng)
+            return art.Artwork(genes, parent=parent.number, family=parent.family or parent.number)
+        medium = rng.choices(media.MEDIA, self.gallery.taste.media_weights())[0]
+        return art.Artwork(media.random_genes(rng, medium))
 
-    def make(self, pause=None):
-        """The next artwork: numbered, in the gallery, and the taste moved on a little."""
+    def make(self, pause=None, budget=None):
+        """The next artwork: numbered, in the gallery, and the taste moved on a little.
+
+        Judges up to `tries` candidates, or fewer when `budget` seconds run out (a slow Pi)."""
         best, best_value = None, -1.0
         gallery = self.gallery
         explore = self.explore_every and (gallery.made + 1) % self.explore_every == 0
-        for _ in range(self.tries):
+        started = time.monotonic()
+        for attempt in range(self.tries):
+            if budget and attempt >= 5 and time.monotonic() - started > budget:
+                break
             try:
                 work = self.candidate(explore)
             except formula.FormulaError:
@@ -68,3 +74,32 @@ class Studio:
         gallery.taste.drift(self.rng)
         gallery.add(best)
         return best
+
+
+def work_forever(path, duration, tries, variation, out):
+    """The doodler in a process of its own: makes artworks and hands them over through out.
+
+    Runs apart from the drawing, at a lower priority, so judging never makes the animation
+    stutter (a thread would share Python's lock with the drawing)."""
+    try:
+        os.nice(10)
+    except (AttributeError, OSError):
+        pass
+    parent = os.getppid()
+
+    def check_parent():  # stop when the drawing process is gone, also when it was killed hard
+        if os.getppid() != parent:
+            os._exit(0)
+
+    gallery = art.Gallery(path, duration=duration)
+    doodler = Studio(gallery, random.Random(), tries=tries, variation=variation)
+    print(f"Doodler: gallery in {path} ({len(gallery.works)} works)", flush=True)
+    while True:
+        # Judge for at most about half the showing time, so a slow Pi is ready in time
+        work = doodler.make(pause=check_parent, budget=duration * 0.5)
+        while work is not None:  # wait until the current artwork makes room
+            try:
+                out.put((work.to_dict(), gallery.taste.describe()), timeout=5)
+                break
+            except queue.Full:
+                check_parent()

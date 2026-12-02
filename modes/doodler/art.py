@@ -1,81 +1,97 @@
 """
 Artworks, how they are judged, the doodler's taste and the gallery it keeps.
 
-An artwork is two formulas: hue and bright. Before it is shown it is drawn off screen at a few
-moments of its life and measured (measure). The score has three parts:
+An artwork is a set of genes (media.py): a medium with its formulas, and a palette, lens, trail
+and act. Before it is shown it is drawn off screen at a few moments of its life and measured
+(measure). The score has three parts:
 
 - quality: what any artwork needs on 8x8: it moves, is not dark or flat, shows shapes rather
   than noise, and neighbouring pixels have similar colours. Fixed.
 - taste: how close it comes to what this doodler likes now: how bright, how fast, how many
-  colours, how fine, and a favourite colour. Every doodler starts with its own taste, and the
-  taste drifts a little with every artwork, so it goes through periods.
+  colours, how fine, a favourite colour, a favourite medium and how much trail. Every doodler
+  starts with its own taste, and the taste drifts a little with every artwork, so it goes
+  through periods.
 - simplicity: short formulas win from long ones that look alike.
 
 In the gallery, works are ranked by their score under the current taste and lose a little
 with age, so old favourites make room when the taste moves on.
 """
 
+import colorsys
 import json
 import math
 import os
 import random
 
 import formula
+import media
 
-SATURATION = 0.9
-HUE_ROUND = 10  # hue 0 is red, about 3 green, 6 blue, 10 red again: so hue = y is a rainbow
 AGEING = 0.996  # a gallery work's rank per artwork made since: half after about 170 works
-
-# The pixel grid with each pixel's centre distance and angle
-GRID = []
-for _y in range(8):
-    for _x in range(8):
-        GRID.append((_x, _y, math.hypot(_x - 3.5, _y - 3.5), math.atan2(_y - 3.5, _x - 3.5)))
 
 PAIRS = [(k, k + 1) for k in range(64) if k % 8 != 7] + [(k, k + 8) for k in range(56)]
 
 
 class Artwork:
-    def __init__(self, hue, bright, number=None, parent=None, score=None, family=None):
-        self.hue_tree = formula.parse(hue) if isinstance(hue, str) else hue
-        self.bright_tree = formula.parse(bright) if isinstance(bright, str) else bright
-        for tree in (self.hue_tree, self.bright_tree):
-            if formula.size(tree) > formula.MAX_NODES:
-                raise formula.FormulaError("too long")  # parse() would refuse it when the gallery loads
-        self.hue = formula.text(self.hue_tree)
-        self.bright = formula.text(self.bright_tree)
-        self._hue = formula.compile_tree(self.hue_tree)
-        self._bright = formula.compile_tree(self.bright_tree)
+    def __init__(self, genes, number=None, parent=None, score=None, family=None):
+        medium = genes.get("medium")
+        if medium not in media.SLOTS or set(genes.get("formulas", {})) != set(media.SLOTS[medium]):
+            raise formula.FormulaError(f"not an artwork: {medium!r}")
+        if medium == "growth" and not formula.uses(formula.parse(genes["formulas"]["rule"]), "n"):
+            raise formula.FormulaError("a growth rule needs its neighbours (n)")  # or it is just a field
+        self.genes = genes
+        self.compiled = {}
+        for slot, text in genes["formulas"].items():
+            tree = formula.parse(text)  # also refuses formulas that are too long
+            self.compiled[slot] = formula.compile_tree(tree, media.SLOTS[medium][slot])
         self.number = number
         self.parent = parent
         self.score = score
         self.family = family  # the number of the first work in its line of variations
         self.measures = None  # filled by measure(), kept to rescore under a new taste
 
-    def pixels(self, t):
-        """(hue, brightness) per pixel at t seconds, both 0-1. The hue formula goes round once every 10."""
-        hue_of, bright_of = self._hue, self._bright
-        out = []
-        for x, y, d, a in GRID:
-            try:
-                h = hue_of(x, y, d, a, t) / HUE_ROUND % 1.0
-                v = bright_of(x, y, d, a, t)
-            except (ArithmeticError, ValueError):
-                h, v = 0.0, 0.0
-            out.append((h, 0.0 if v < 0 else 1.0 if v > 1 else v))
-        return out
+    @property
+    def medium(self):
+        return self.genes["medium"]
+
+    def run(self, duration=90, start=None):
+        """A fresh drawing of the artwork: ask its frames in order of time."""
+        return media.Run(self.genes, self.compiled, duration, start)
 
     def to_dict(self):
-        return {"number": self.number, "parent": self.parent, "family": self.family, "score": self.score,
-                "hue": self.hue, "bright": self.bright}
+        return dict(self.genes, number=self.number, parent=self.parent, family=self.family, score=self.score)
 
     @classmethod
     def from_dict(cls, data):
-        return cls(data["hue"], data["bright"], data.get("number"), data.get("parent"), data.get("score"),
-                   data.get("family"))
+        if "medium" not in data:  # a gallery from before media: a field with a hue and a bright formula
+            data = dict(data, medium="field", formulas={"hue": data["hue"], "bright": data["bright"]},
+                        palette=None, lens=["none", 0], trail=0.0, act=["steady", 0], count=0, seed=0)
+        genes = {key: data[key] for key in ("medium", "formulas", "palette", "lens", "trail", "act", "count", "seed")}
+        return cls(genes, data.get("number"), data.get("parent"), data.get("score"), data.get("family"))
 
     def __str__(self):
-        return f"hue = {self.hue}   bright = {self.bright}"
+        g = self.genes
+        parts = [g["medium"]] + [f"{slot} = {text}" for slot, text in g["formulas"].items()]
+        style = []
+        if g["palette"]:
+            style.append("palette " + "/".join(f"{h:.2f}" for h, _ in g["palette"]))
+        if g["lens"][0] != "none":
+            style.append(f"lens {g['lens'][0]} {g['lens'][1]:g}")
+        if g["trail"]:
+            style.append(f"trail {g['trail']:g}")
+        if g["act"][0] != "steady":
+            style.append(f"act {g['act'][0]}")
+        if g["medium"] == "particles":
+            style.append(f"{g['count']} particles")
+        return "   ".join(parts) + ("   [" + ", ".join(style) + "]" if style else "")
+
+
+def hue_and_light(pixels):
+    """(hue, light) per pixel from (r, g, b) colours."""
+    out = []
+    for r, g, b in pixels:
+        h, _, v = colorsys.rgb_to_hsv(r, g, b)
+        out.append((h, v))
+    return out
 
 
 def _band(value, low, high, soft):
@@ -98,10 +114,14 @@ def measure(artwork, duration=90, samples=8):
         return artwork.measures
     totals = dict(bright=0.0, contrast=0.0, grain=0.0, calm=0.0, speed=0.0, hue_speed=0.0,
                   spread=0.0, hue_x=0.0, hue_y=0.0)
-    dt = 0.1
+    run = artwork.run(duration)
     for i in range(samples):
         t = duration * i / (samples - 1)
-        now, soon = artwork.pixels(t), artwork.pixels(t + dt)
+        for lead in (0.6, 0.4, 0.2):  # a few frames before, so trails are there as they would be
+            if t - lead > (run.last_t if run.last_t is not None else -1):
+                run.frame(t - lead)
+        now = hue_and_light(run.frame(t))
+        soon = hue_and_light(run.frame(t + 0.1))
         v = [p[1] for p in now]
         mean = sum(v) / 64
         std = math.sqrt(sum((b - mean) ** 2 for b in v) / 64)
@@ -129,16 +149,14 @@ def measure(artwork, duration=90, samples=8):
     m = {key: value / samples for key, value in totals.items()}
     m["hue"] = math.atan2(m["hue_y"], m["hue_x"]) / math.tau % 1.0
     m["focus"] = min(1.0, math.hypot(m["hue_x"], m["hue_y"]))  # 1: one colour, 0: all colours
-    m["still"] = not (formula.uses(artwork.hue_tree, "t") or formula.uses(artwork.bright_tree, "t"))
-    m["size"] = formula.size(artwork.hue_tree) + formula.size(artwork.bright_tree)
+    sizes = [formula.size(formula.parse(text)) for text in artwork.genes["formulas"].values()]
+    m["size"] = sum(sizes) / len(sizes)
     artwork.measures = m
     return m
 
 
 def quality(m):
     """0-1: what any artwork needs, whatever the taste. Multiplied, so one failure is enough."""
-    if m["still"]:
-        return 0.0
     motion = 0.75 * _band(m["speed"], 0.008, 0.2, 0.1) + 0.25 * _band(m["hue_speed"], 0.003, 0.05, 0.05)
     return (_band(m["bright"], 0.08, 0.8, 0.12) * _band(m["contrast"], 0.12, 0.6, 0.1) ** 0.7 * motion
             * _band(m["grain"], 0, 1.0, 0.4) ** 0.7 * (0.2 + 0.8 * m["calm"]))
@@ -153,6 +171,10 @@ class Taste:
         "colourful": (0.05, 0.6, 0.011),  # hue spread
         "grain": (0.3, 0.9, 0.012),  # big shapes (low) or fine ones (high)
         "hue": (0.0, 1.0, 0.01),  # favourite colour, wraps
+        "trail": (0.0, 0.9, 0.02),  # how much trail it likes
+        "field": (0.2, 1.0, 0.03),  # how much it likes each medium: also how often it tries it
+        "growth": (0.2, 1.0, 0.03),
+        "particles": (0.2, 1.0, 0.03),
     }
 
     def __init__(self, values=None, rng=None):
@@ -172,8 +194,8 @@ class Taste:
                 value = high - abs(value - high) if value > high else value
             self.values[name] = value
 
-    def likes(self, m):
-        """0.4^4 to 1: how close an artwork comes to this taste."""
+    def likes(self, m, genes=None):
+        """About 0.01 to 1: how close an artwork comes to this taste."""
         t = self.values
         close = [
             math.exp(-((m["bright"] - t["bright"]) / 0.12) ** 2),
@@ -186,33 +208,43 @@ class Taste:
             result *= 0.4 + 0.6 * c
         # The favourite colour counts as much as the artwork has one main colour
         hue_close = math.exp(-(_hue_gap(m["hue"], t["hue"]) / 0.1) ** 2)
-        return result * (1 - 0.5 * m["focus"] * (1 - hue_close))
+        result *= 1 - 0.5 * m["focus"] * (1 - hue_close)
+        if genes:
+            result *= 0.7 + 0.3 * math.exp(-((genes["trail"] - t["trail"]) / 0.3) ** 2)
+            result *= t[genes["medium"]] / max(t[name] for name in media.MEDIA)
+        return result
+
+    def media_weights(self):
+        return [self.values[name] for name in media.MEDIA]
 
     def describe(self):
         t = self.values
         names = ["red", "orange", "yellow", "green", "green", "cyan", "blue", "blue", "purple", "pink"]
+        liked = max(media.MEDIA, key=lambda name: t[name])
         return (f"brightness {t['bright']:.2f}, speed {t['speed']:.3f}, colourful {t['colourful']:.2f}, "
-                f"grain {t['grain']:.2f}, favourite {names[int(t['hue'] * 10) % 10]}")
+                f"grain {t['grain']:.2f}, trail {t['trail']:.2f}, favourite {names[int(t['hue'] * 10) % 10]}, "
+                f"mostly {liked}")
 
 
 def judge(artwork, taste=None, duration=90):
     """A score from 0 to 10 under a taste (none: quality and simplicity only)."""
     m = measure(artwork, duration)
-    simple = _band(m["size"], 0, 14, 30)
-    likes = taste.likes(m) if taste else 1.0
+    simple = _band(m["size"], 0, 10, 15)
+    likes = taste.likes(m, artwork.genes) if taste else 1.0
     return round(10 * quality(m) * likes * (0.3 + 0.7 * simple), 1)
 
 
 def fingerprint(artwork, duration=90):
     """What the artwork looks like at a few moments, to compare it with others."""
-    return [artwork.pixels(duration * k / 5) for k in range(6)]
+    run = artwork.run(duration)
+    return [run.frame(duration * k / 5) for k in range(6)]
 
 
 def difference(one, other):
     """0 for two artworks that look the same, towards 1 for two that look nothing alike."""
     total = 0.0
     for now, then in zip(one, other):
-        total += sum(abs(p[1] - q[1]) + _hue_gap(p[0], q[0]) * 2 * min(p[1], q[1]) for p, q in zip(now, then)) / 64
+        total += sum(abs(p[0] - q[0]) + abs(p[1] - q[1]) + abs(p[2] - q[2]) for p, q in zip(now, then)) / 64 / 1.5
     return min(1.0, total / len(one))
 
 

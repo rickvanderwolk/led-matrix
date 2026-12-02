@@ -4,7 +4,9 @@ The doodler's language: a formula per pixel, made of a few building blocks.
     hue    = x + t * 0.5
     bright = abs(sin(d - t*2))
 
-Variables: x, y (0-7), d (distance to the centre, 0-5), a (angle, -3.14 to 3.14), t (seconds).
+Variables: x, y (0-7), d (distance to the centre, 0-5), a (angle, -3.14 to 3.14), t (seconds),
+and for some media n (the neighbours' light), v (a pixel's own light) and i (a particle's number).
+Which variables a formula may use depends on where it is used (see media.py).
 Functions: sin, cos, abs, mod(a, b), min(a, b), max(a, b), noise(a, b, c). Operators: + - * /.
 
 Text is parsed into a small tree. The tree is turned back into Python source made only of the
@@ -15,7 +17,8 @@ zero, overflow) become 0 instead of an error.
 import math
 import re
 
-VARIABLES = ("x", "y", "d", "a", "t")
+VARIABLES = ("x", "y", "d", "a", "t", "n", "v", "i")
+FIELD = ("x", "y", "d", "a", "t")  # the default: a picture of position and time
 FUNCTIONS = {"sin": 1, "cos": 1, "abs": 1, "mod": 2, "min": 2, "max": 2, "noise": 3}
 OPERATORS = ("+", "-", "*", "/")
 MAX_NODES = 30  # longer formulas are refused: slow to draw, and rarely better
@@ -204,8 +207,12 @@ def source(node):
     return f"({source(node[2])} {node[1]} {source(node[3])})"
 
 
-def compile_tree(tree):
-    return eval(f"lambda x, y, d, a, t: {source(tree)}", dict(NAMESPACE))
+def compile_tree(tree, variables=FIELD):
+    """A Python function of the given variables, in that order."""
+    unknown = [name for name in VARIABLES if uses(tree, name) and name not in variables]
+    if unknown:
+        raise FormulaError(f"{', '.join(unknown)} cannot be used here")
+    return eval(f"lambda {', '.join(variables)}: {source(tree)}", dict(NAMESPACE))
 
 
 # Making and changing trees, for the random brain
@@ -236,18 +243,19 @@ def random_number(rng):
     return ("num", round(rng.choice((rng.uniform(0.1, 1), rng.uniform(0.5, 3), rng.uniform(-2, 2))), 1) or 0.5)
 
 
-def random_tree(rng, depth=3):
+def random_tree(rng, depth=3, variables=FIELD):
     if depth <= 0 or rng.random() < 0.25:
         if rng.random() < 0.6:
-            return ("var", rng.choice(VARIABLES))
+            return ("var", rng.choice(variables))
         return random_number(rng)
     roll = rng.random()
     if roll < 0.45:
-        return ("op", rng.choice(OPERATORS), random_tree(rng, depth - 1), random_tree(rng, depth - 1))
+        return ("op", rng.choice(OPERATORS), random_tree(rng, depth - 1, variables),
+                random_tree(rng, depth - 1, variables))
     if roll < 0.6:  # a variable times a number: the most useful pair
-        return ("op", "*", ("var", rng.choice(VARIABLES)), random_number(rng))
+        return ("op", "*", ("var", rng.choice(variables)), random_number(rng))
     name = rng.choice(list(FUNCTIONS))
-    return ("call", name, tuple(random_tree(rng, depth - 1) for _ in range(FUNCTIONS[name])))
+    return ("call", name, tuple(random_tree(rng, depth - 1, variables) for _ in range(FUNCTIONS[name])))
 
 
 def nodes(node):
@@ -283,7 +291,7 @@ def replace(node, index, new):
     return walk(node)
 
 
-def mutate(tree, rng):
+def mutate(tree, rng, variables=FIELD):
     """A small change: another number, variable, function or operator, or a new branch."""
     for _ in range(20):
         all_nodes = list(nodes(tree))
@@ -295,17 +303,17 @@ def mutate(tree, rng):
             value = node[1] * rng.uniform(0.5, 2) if roll < 0.7 else node[1] + rng.uniform(-1, 1)
             new = ("num", round(max(-50.0, min(50.0, value)), 2))
         elif kind == "var":
-            new = ("var", rng.choice(VARIABLES)) if roll < 0.7 else random_tree(rng, 2)
+            new = ("var", rng.choice(variables)) if roll < 0.7 else random_tree(rng, 2, variables)
         elif kind == "call" and roll < 0.5:
             same = [n for n, k in FUNCTIONS.items() if k == FUNCTIONS[node[1]] and n != node[1]]
-            new = ("call", rng.choice(same), node[2]) if same else random_tree(rng, 2)
+            new = ("call", rng.choice(same), node[2]) if same else random_tree(rng, 2, variables)
         elif kind == "op" and roll < 0.5:
             new = ("op", rng.choice(OPERATORS), node[2], node[3])
         elif roll < 0.75:
-            new = random_tree(rng, 2)
+            new = random_tree(rng, 2, variables)
         else:  # wrap in a function
             name = rng.choice(("sin", "cos", "abs", "noise"))
-            args = (node,) if FUNCTIONS[name] == 1 else (node, ("var", rng.choice(VARIABLES)), ("op", "*", ("var", "t"), random_number(rng)))
+            args = (node,) if FUNCTIONS[name] == 1 else (node, ("var", rng.choice(variables)), ("op", "*", ("var", "t"), random_number(rng)))
             new = ("call", name, args)
         result = replace(tree, index, new)
         if result != tree and size(result) <= MAX_NODES:
@@ -313,9 +321,9 @@ def mutate(tree, rng):
     return tree
 
 
-def random_bright(rng):
+def random_bright(rng, variables=FIELD):
     """A brightness formula: mostly wrapped in a function that keeps it in a useful range."""
-    inner = random_tree(rng, rng.choice((2, 3, 3, 4)))
+    inner = random_tree(rng, rng.choice((2, 3, 3, 4)), variables)
     roll = rng.random()
     if roll < 0.35:
         return ("call", "sin", (inner,))
@@ -324,5 +332,5 @@ def random_bright(rng):
     if roll < 0.7:
         return ("call", "mod", (inner, ("num", 1.0)))
     if roll < 0.85:
-        return ("call", "noise", (inner, ("var", rng.choice(VARIABLES)), ("op", "*", ("var", "t"), random_number(rng))))
+        return ("call", "noise", (inner, ("var", rng.choice(variables)), ("op", "*", ("var", "t"), random_number(rng))))
     return inner
