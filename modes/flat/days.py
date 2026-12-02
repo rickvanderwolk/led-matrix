@@ -917,6 +917,15 @@ def social_day(building, day):
 SOCIAL = ("going out", "visiting friends", "Christmas with family", "King's Day")
 
 
+def building_day(building, day, sky):
+    """Plans for every flat on one day: visits agreed on both sides, then what neighbours hear."""
+    import neighbours
+    social = social_day(building, day)
+    plans = {f.label: build_household_day(building, f, day, sky, None, social) for f in building.flats}
+    neighbours.disturb(building, plans, day)
+    return plans
+
+
 def update_minds(plans, day):
     """
     Carry a day into tomorrow: short nights add up, company satisfies the need for it,
@@ -977,8 +986,7 @@ def catch_up(building, day):
     d = last + timedelta(days=1)
     while d < day:
         building.advance(d)
-        social = social_day(building, d)
-        plans = {f.label: build_household_day(building, f, d, None, None, social) for f in building.flats}
+        plans = building_day(building, d, None)
         update_minds(plans, d)
         building.minds_day = d
         d += timedelta(days=1)

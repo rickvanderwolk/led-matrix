@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(BASE_DIR, "modes", "flat"))
 import days  # noqa: E402
 import fate  # noqa: E402
 import life  # noqa: E402
+import neighbours  # noqa: E402
 import nl  # noqa: E402
 import stairs  # noqa: E402
 import windows  # noqa: E402
@@ -208,6 +209,54 @@ class TelevisionTest(unittest.TestCase):
             for timeline in windows.states(flat, plan, outside, DAY, 8).values():
                 watching += any(n == "tv:news@1" for n, _ in timeline[i][0])
         self.assertGreaterEqual(watching, 3)
+
+
+class NeighboursTest(unittest.TestCase):
+    def test_walls_and_floors(self):
+        b = building()
+        by = {f.label: f for f in b.flats}
+        for a in b.flats:
+            for c in b.flats:
+                self.assertEqual(neighbours.next_to(a, c), neighbours.next_to(c, a))
+            self.assertFalse(neighbours.next_to(a, a))
+        self.assertTrue(any(neighbours.next_to(by["3.01"], f) for f in b.flats if f.floor == 4))
+
+    def test_a_party_keeps_the_neighbours_up(self):
+        b = building()
+        flat = next(f for f in b.flats if f.household and f.floor == 3)
+        below = next(f for f in b.flats if f.household and neighbours.next_to(flat, f) and f.floor == 2)
+        sleeper = below.household.adults(DAY)[0]
+        sleeper.restless = 1.0
+        host = flat.household.members[0]
+        night = [(22 * 60, 30 * 60, below.rooms[0], "sleep")]
+        woken = complained = 0
+        for k in range(40):
+            plans = {f.label: {"people": {}, "notes": []} for f in b.flats}
+            plans[flat.label]["people"] = {host: [(21 * 60, 26 * 60, "living", "party")]}
+            plans[below.label]["people"] = {sleeper: list(night)}
+            neighbours.disturb(b, plans, DAY + timedelta(days=k))
+            segments = plans[below.label]["people"][sleeper]
+            self.assertAlmostEqual(sum(e - s for s, e, *_ in segments), 8 * 60)
+            slept = sum(e - s for s, e, _, act in segments if act == "sleep")
+            woken += slept < 8 * 60
+            complained += any(act == f"complaining in {flat.label}" for *_, act in segments)
+        self.assertGreater(woken, 10)
+        self.assertGreater(complained, 0)
+
+    def test_rooms_take_turns(self):
+        b = building()
+        outside = sky(DAY)
+        plans = days.building_day(b, DAY, outside)
+        seconds = []
+        for flat in b.flats:
+            states = windows.states(flat, plans[flat.label], outside, DAY, 8)
+            found = windows.offsets(flat, plans[flat.label], states, DAY, 8)
+            for (w, i), second in found.items():
+                self.assertIn(w, flat.windows)
+                self.assertIsNot(states[w][i], states[w][i - 1])
+                self.assertTrue(0 <= second < 60)
+            seconds += found.values()
+        self.assertGreater(len({int(s) for s in seconds}), 40)  # not everything on the whole minute
 
 
 if __name__ == "__main__":

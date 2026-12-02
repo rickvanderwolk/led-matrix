@@ -11,6 +11,8 @@ Every household has its own rhythm, and every person their own work, commute, be
 - Lights only go on when it's dark enough, so the seasons and the weather show: lamps at 16:30 on a grey December afternoon, none at 18:00 in June.
 - The calendar: weekends, Dutch public holidays and school holidays, two weeks of darkness when a family is on holiday, Sinterklaas, Christmas trees, New Year's Eve with fireworks reflected in the windows.
 - Life over the years: moving day with bare bulbs, a flat being renovated, a viewing, a newborn, a child's night light.
+- Lights change by the second, not on the whole minute. Walking from one room to the next, the new room's light comes on a few seconds before or after the old one goes out; someone coming home switches on just after the stairwell light reached their floor.
+- Walls are thin. Guests or a party after half past ten, or a baby in the night, can wake the neighbours next door, above or below: their bedside lamp or phone comes on, and the lost sleep counts like any short night. Now and then someone gets up to complain and walks over through the stairwell. The log says who woke whom.
 - The stairwell works by the second. Every landing has a motion-sensor light, so someone coming home shows as a light climbing from the front door floor by floor, and a moment later their window comes on. Older residents take the stairs more slowly, children run. Neighbours visiting each other walk from landing to landing without using the front door.
 - There is one TV broadcast for everyone: a few channels with their own schedule, the news at eight, football on Wednesday and weekend evenings with half time in the studio. Homes tuned to the same channel flicker in step; streaming is their own.
 

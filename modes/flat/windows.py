@@ -333,6 +333,43 @@ def states(flat, plan, outside, day, seed):
     return out
 
 
+def offsets(flat, plan, states, day, seed):
+    """
+    The second within the minute at which each window changes, so a building doesn't switch on
+    the whole minute and a flat's rooms take turns: walking from one room to the next, the light
+    in the new room comes on a few seconds before or after the old one goes out. Someone coming
+    home switches on just after the stairwell light reached their floor.
+    Returns {(window, minute index): second}.
+    """
+    from days import START, SPAN
+    rng = random.Random(f"{seed}-seconds-{flat.label}-{day.toordinal()}")
+    exact = {}
+    for segments in plan.get("people", {}).values():
+        for start, end, place, activity in segments:
+            for minute, extra in ((start, -3 if place == "away" else 2), (end, 6 if place == "away" else 2)):
+                i = int(minute) - START
+                if 0 < i < SPAN:
+                    exact.setdefault(i, (minute - int(minute)) * 60 + extra)
+    out = {}
+    windows = flat.windows
+    for i in range(1, SPAN):
+        changed = [w for w in windows if states[w][i] is not states[w][i - 1]]
+        if not changed:
+            continue
+        base = exact.get(i, rng.uniform(0, 46))  # leave room for the next room within the minute
+        lights_first = rng.random() < 0.45  # the new room on before the old one goes out
+        for w in changed:
+            before, after = bool(states[w][i - 1][0]), bool(states[w][i][0])
+            if after and not before:
+                second = base + (0 if lights_first else rng.uniform(3, 7))
+            elif before and not after:
+                second = base + (rng.uniform(4, 14) if lights_first else 0)
+            else:
+                second = base + rng.uniform(0, 1.5)
+            out[(w, i)] = max(0.0, min(59.5, second))
+    return out
+
+
 def bedroom_sources(acts, dark, h):
     sources = []
     if acts & {"dress", "undress", "play", "chores"} and dark:

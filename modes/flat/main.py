@@ -57,13 +57,14 @@ class Today:
         self.states = {}
         self.households = {}
         self.notes = []
-        self.plans = {}
+        self.offsets = {}  # (window, minute) -> second within the minute at which it changes
         walks = []
-        social = days.social_day(building, day)
+        self.plans = days.building_day(building, day, self.outside)
         for flat in building.flats:
-            plan = days.build_household_day(building, flat, day, self.outside, None, social)
-            self.plans[flat.label] = plan
-            self.states.update(windows.states(flat, plan, self.outside, day, SEED))
+            plan = self.plans[flat.label]
+            states = windows.states(flat, plan, self.outside, day, SEED)
+            self.states.update(states)
+            self.offsets.update(windows.offsets(flat, plan, states, day, SEED))
             for w in flat.windows:
                 self.households[w] = flat.household
             walks += stairs.walks(flat, plan, day)
@@ -95,7 +96,7 @@ else:
 def code_version():
     """The cache is only valid for the code that made it."""
     digest = hashlib.sha1()
-    for name in ("life.py", "fate.py", "days.py"):
+    for name in ("life.py", "fate.py", "days.py", "neighbours.py"):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name), "rb") as f:
             digest.update(f.read())
     return digest.hexdigest()
@@ -188,8 +189,11 @@ for frame in matrix.frames(fps=FPS):
             next_note += 1
 
     celebrating = now.month == 1 and now.day == 1 and now.hour == 0 and now.minute < 30
+    in_minute = (now - datetime.combine(today.day, datetime.min.time())).total_seconds() % 60
     for w, timeline in today.states.items():
         state = timeline[i]
+        if i and in_minute < today.offsets.get((w, i), 0):
+            state = timeline[i - 1]  # this window changes a little later in the minute
         h = today.households[w]
         curtain, kitchen_on = shown.get(w, (state[1], 99.0))
         step = 1 / (FPS * CURTAIN_SECONDS)

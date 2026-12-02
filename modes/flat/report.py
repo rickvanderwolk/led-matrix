@@ -83,12 +83,12 @@ def main():
     fate.use(fate.Fate(os.path.join(config_dir, f"flat-{a.seed}.fate"), write=False))
     building = life.Building(a.seed)
     days.catch_up(building, day)
-    social = days.social_day(building, day)
 
     clouds = nl.cloudiness(a.seed, day)
     start = datetime(day.year, day.month, day.day, 4)
     outside = [nl.outside_light(nl.sun_position(start + timedelta(minutes=i), a.latitude, a.longitude)[0], clouds)
                for i in range(days.SPAN)]
+    plans = days.building_day(building, day, outside)
     extra = [x for x in (nl.holiday(day), nl.school_holiday(day)) if x]
     print(f"{day:%A %d %B %Y}" + (f" ({', '.join(extra)})" if extra else "") + f", clouds {clouds:.0%}")
     sunrise = next((i for i in range(days.SPAN) if outside[i] > 0.28), None)
@@ -107,7 +107,7 @@ def main():
     previous = {}
     yesterday = day - timedelta(days=1)
     for flat in building.flats:
-        plan = days.build_household_day(building, flat, day, outside, None, social)
+        plan = plans[flat.label]
         states = windows.states(flat, plan, outside, day, a.seed)
         who = (flat.household.describe(day) + mood(flat.household)) if flat.household else \
             f"empty since {flat.vacancy['since']} ({flat.vacancy['reason']})" if flat.vacancy else "empty"
@@ -130,7 +130,7 @@ def main():
             print()
     walks = []
     for flat in building.flats:
-        walks += stairs.walks(flat, days.build_household_day(building, flat, day, outside, None, social), day)
+        walks += stairs.walks(flat, plans[flat.label], day)
     starts = [0] * (days.SPAN // 15)
     for second, _, _, _ in walks:
         starts[min(len(starts) - 1, int(second // 900))] += 1
