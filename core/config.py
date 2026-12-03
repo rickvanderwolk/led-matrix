@@ -8,7 +8,7 @@ import json
 import os
 import random
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODES_DIR = os.path.join(BASE_DIR, "modes")
@@ -60,7 +60,91 @@ def upgrade(config):
     return renamed
 
 
+def current(config_path=None, now=None):
+    """The config file as it applies right now, including choices made with the remote."""
+    config_path = config_path or path()
+    return active(load(config_path), now, load_override(config_path))
+
+
 TIMED_KEYS = ("mode", "skip_modes", "brightness", "switch_every", "shuffle")
+
+# Keys the remote can set. Its choices are kept apart from config.json, in override.json:
+# {"brightness": {"value": 0, "since": "2026-01-01T23:10:00"}}
+OVERRIDE_KEYS = ("mode", "brightness")
+
+
+def override_path(config_path=None):
+    return os.environ.get("LEDMATRIX_OVERRIDE") or os.path.join(
+        os.path.dirname(os.path.abspath(config_path or path())), "override.json")
+
+
+def load_override(config_path=None):
+    """The remote's choices. Missing or unreadable means there are none."""
+    try:
+        with open(override_path(config_path)) as f:
+            override = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return override if isinstance(override, dict) else {}
+
+
+def save_override(changes, config_path=None, now=None):
+    """Set the remote's choice for the keys in changes; None clears all of them."""
+    target = override_path(config_path)
+    if changes is None:
+        override = {}
+    else:
+        since = (now or datetime.now()).isoformat(timespec="seconds")
+        override = load_override(config_path)
+        for key, value in changes.items():
+            override[key] = {"value": value, "since": since}
+    # Write to a temporary file first, so a reader never sees half a file
+    temporary = f"{target}.tmp"
+    with open(temporary, "w") as f:
+        json.dump(override, f)
+    os.replace(temporary, target)
+
+
+def _last_change(times, now):
+    """When {"HH:MM": value, ...} last moved on to one of its times. None without valid times."""
+    minutes = [m for m in map(_minutes, times) if m is not None]
+    if not minutes:
+        return None
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    passed = [m for m in minutes if m <= now.hour * 60 + now.minute]
+    if passed:
+        return midnight + timedelta(minutes=max(passed))
+    return midnight - timedelta(days=1) + timedelta(minutes=max(minutes))
+
+
+def overridden(config, override, now=None):
+    """
+    The remote's choices that apply right now, as {key: value}.
+
+    A choice lasts until the key's next set time in the config ({"07:00": ..., "23:00": ...}),
+    so the matrix goes back to its schedule by itself. Without set times it lasts until cleared.
+    """
+    now = now or datetime.now()
+    config = upgrade(config)
+    values = {}
+    for key in OVERRIDE_KEYS:
+        entry = override.get(key)
+        if not isinstance(entry, dict):
+            continue
+        value = entry.get("value")
+        number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        if not (isinstance(value, str) if key == "mode" else number):
+            continue
+        try:
+            since = datetime.fromisoformat(entry.get("since"))
+        except (TypeError, ValueError):
+            continue
+        if isinstance(config.get(key), dict):
+            changed = _last_change(config[key], now)
+            if changed and changed > since:
+                continue
+        values[key] = value
+    return values
 
 
 def _minutes(time):
@@ -93,16 +177,18 @@ def _at_time(key, times, now):
     return max(passed or entries, key=lambda entry: entry[0])[1]
 
 
-def active(config, now=None):
+def active(config, now=None, override=None):
     """
     Return the config as it applies right now.
 
     The keys in TIMED_KEYS can be a value, or a value per time like {"07:00": 0.2, "23:00": 0}.
     A list in "mode" (or "all") switches between those modes and is resolved to the mode for
-    the current time slot.
+    the current time slot. The remote's choices in override go on top of the config.
     """
     now = now or datetime.now()
     active = upgrade(config)
+    if override:
+        active.update(overridden(active, override, now))
 
     for key in TIMED_KEYS:
         if isinstance(active.get(key), dict):
@@ -147,6 +233,14 @@ def available_modes():
     )
 
 
+def missing_setting(name, active):
+    """The setting a mode can't do without and that isn't in the config, or None."""
+    required = REQUIRED_SETTINGS.get(name)
+    if required and not active.get("mode_settings", {}).get(name, {}).get(required):
+        return required
+    return None
+
+
 def _all_modes(active):
     """The modes "all" plays: every mode, minus skip_modes and modes missing a required setting."""
     skip = active.get("skip_modes", [])
@@ -157,8 +251,8 @@ def _all_modes(active):
     for name in available_modes():
         if name in skip:
             continue
-        required = REQUIRED_SETTINGS.get(name)
-        if required and not active.get("mode_settings", {}).get(name, {}).get(required):
+        required = missing_setting(name, active)
+        if required:
             warn_once(f'Skipping {name} in "all": it needs mode_settings.{name}.{required}')
             continue
         modes.append(name)

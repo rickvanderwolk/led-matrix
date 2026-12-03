@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>LED matrix</title>
+<style>
+  :root {
+    --bg: #0d0f12;
+    --panel: #1a1e24;
+    --line: #3a424d;
+    --text: #f1f3f5;
+    --muted: #aab3bf;
+    --accent: #ffc247;
+    --on-accent: #1a1300;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 1.25rem 1rem 2rem;
+    background: var(--bg);
+    color: var(--text);
+    font: 1rem/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 30rem; margin: 0 auto; }
+  h1 { font-size: 1.25rem; margin: 0 0 1.25rem; }
+  h2 {
+    display: flex; justify-content: space-between; align-items: baseline; gap: .5rem;
+    font-size: 1rem; font-weight: 600; margin: 1.75rem 0 .6rem;
+  }
+  .note { font-size: .875rem; font-weight: 400; color: var(--muted); }
+  button {
+    font: inherit; color: var(--text); background: var(--panel);
+    border: 1px solid var(--line); border-radius: .6rem;
+    min-height: 3rem; padding: .5rem .75rem; cursor: pointer;
+    overflow-wrap: anywhere; touch-action: manipulation;
+  }
+  button:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  button[aria-pressed="true"] {
+    background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600;
+  }
+  button:disabled { color: var(--muted); cursor: default; opacity: .6; }
+  #modes { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: .5rem; }
+  .row { display: flex; align-items: center; gap: .75rem; }
+  input[type=range] { flex: 1; min-width: 0; height: 3rem; margin: 0; accent-color: var(--accent); }
+  #off { min-width: 4.5rem; }
+  #reset { width: 100%; margin-top: 2rem; }
+  #hint { font-size: .875rem; color: var(--muted); margin: .6rem 0 0; }
+  #error { color: #ff9b8f; min-height: 1.4em; margin: 1rem 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>LED matrix</h1>
+
+  <h2><span id="mode-label">Mode</span> <span class="note" id="mode-note"></span></h2>
+  <div id="modes" role="group" aria-labelledby="mode-label"></div>
+
+  <h2><label for="brightness">Brightness</label> <span class="note" id="brightness-note"></span></h2>
+  <div class="row">
+    <input type="range" id="brightness" min="0" max="100" step="1" value="0">
+    <button type="button" id="off">Off</button>
+  </div>
+
+  <button type="button" id="reset" disabled>Back to config</button>
+  <p id="hint">A choice made here lasts until the next set time in config.json, or until you go back to the config.</p>
+  <p id="error" role="status"></p>
+</main>
+
+<script>
+const modes = document.getElementById("modes");
+const slider = document.getElementById("brightness");
+const off = document.getElementById("off");
+const reset = document.getElementById("reset");
+const error = document.getElementById("error");
+let dragging = false;
+let sendTimer = null;
+
+// The slider is quadratic, so the low end (where a matrix in a dark room lives) gets most of the travel
+const toBrightness = position => Math.round((position / 100) ** 2 * 1000) / 1000;
+const toPosition = brightness => Math.round(Math.sqrt(brightness) * 100);
+const percent = brightness => brightness === 0 ? "off"
+  : (brightness < 0.1 ? Math.round(brightness * 1000) / 10 : Math.round(brightness * 100)) + "%";
+
+function render(state) {
+  const names = state.modes.includes(state.mode) || !state.mode ? state.modes : [...state.modes, state.mode];
+  modes.replaceChildren(...names.map(name => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = name;
+    button.setAttribute("aria-pressed", name === state.mode);
+    button.onclick = () => send("/set", {mode: name});
+    return button;
+  }));
+  const set = key => state.overridden.includes(key) ? "set here" : "";
+  document.getElementById("mode-note").textContent = set("mode");
+  if (!dragging) {
+    slider.value = toPosition(state.brightness);
+    document.getElementById("brightness-note").textContent =
+      [percent(state.brightness), set("brightness")].filter(Boolean).join(" · ");
+  }
+  reset.disabled = state.overridden.length === 0;
+}
+
+async function send(path, body) {
+  try {
+    const response = await fetch(path, body === undefined ? {} : {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(await response.text());
+    render(await response.json());
+    error.textContent = "";
+  } catch (e) {
+    error.textContent = "No connection to the matrix" + (e.message ? ` (${e.message})` : "");
+  }
+}
+
+slider.oninput = () => {
+  dragging = true;
+  const brightness = toBrightness(slider.value);
+  document.getElementById("brightness-note").textContent = percent(brightness);
+  // While dragging, send at most a few times per second
+  if (!sendTimer) {
+    sendTimer = setTimeout(() => {
+      sendTimer = null;
+      send("/set", {brightness: toBrightness(slider.value)});
+    }, 200);
+  }
+};
+slider.onchange = () => {
+  dragging = false;
+  clearTimeout(sendTimer);
+  sendTimer = null;
+  send("/set", {brightness: toBrightness(slider.value)});
+};
+off.onclick = () => send("/set", {brightness: 0});
+reset.onclick = () => send("/reset", {});
+
+const refresh = () => { if (!document.hidden && !dragging) send("/state"); };
+refresh();
+setInterval(refresh, 3000);
+document.addEventListener("visibilitychange", refresh);
+</script>
+</body>
+</html>

@@ -29,7 +29,7 @@ def desired_state():
     The mode that should run now, plus a fingerprint of everything that requires a restart
     when it changes. Brightness is left out: running modes pick that up themselves.
     """
-    active = config.active(config.load(CONFIG_PATH))
+    active = config.current(CONFIG_PATH)
     mode = active.get("mode")
     fingerprint = json.dumps(
         [mode, active.get("display"), active.get("mode_settings", {}).get(mode)], sort_keys=True

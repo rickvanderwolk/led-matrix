@@ -9,3 +9,4 @@ __pycache__/
 # Virtual environments
 venv/
 visualizer/venv/
+override.json*
