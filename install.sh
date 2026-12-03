@@ -80,6 +80,29 @@ sudo systemctl daemon-reload
 sudo systemctl enable "$SERVICE_NAME"
 sudo systemctl restart "$SERVICE_NAME"
 
+echo "Creating systemd service file for the remote (only listens when \"remote\" is set in config.json)..."
+REMOTE_SERVICE="/etc/systemd/system/${SERVICE_NAME}-remote.service"
+sudo tee "$REMOTE_SERVICE" > /dev/null <<EOF
+[Unit]
+Description=LED Matrix Remote
+After=network.target
+
+[Service]
+ExecStart=$INSTALL_DIR/ledmatrix/bin/python3 $INSTALL_DIR/remote/server.py
+WorkingDirectory=$INSTALL_DIR
+User=$(id -un)
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=always
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable "${SERVICE_NAME}-remote"
+sudo systemctl restart "${SERVICE_NAME}-remote"
+
 echo "Setting up Wi-Fi powersave off service (improve SSH responsiveness)..."
 WIFI_SERVICE="/etc/systemd/system/wifi-powersave-off.service"
 sudo tee "$WIFI_SERVICE" > /dev/null <<EOF

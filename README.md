@@ -12,6 +12,7 @@ A Python (Raspberry Pi) project to control an 8x8 LED matrix with various visual
 - [Change brightness](#change-brightness)
 - [Switch between modes](#switch-modes)
 - [Change at set times](#set-times)
+- [Remote](#remote)
 - [Mode settings](#mode-settings)
 - [Display orientation](#display)
 - [Create a mode](#create-a-mode)
@@ -125,6 +126,25 @@ Or show the clock during the day and switch between all modes in the evening:
 Every setting has its own times, so the brightness changes regardless of which mode is playing. Brightness changes fade without restarting the mode.
 
 This uses the Pi's system time, so make sure the time zone is set (`sudo raspi-config` > Localisation Options > Timezone).
+
+<a id="remote"></a>
+## Remote
+
+A web page to pick the mode and the brightness from a phone or laptop. It is off by default; switch it on in `config.json`:
+
+```json
+{
+  "remote": true
+}
+```
+
+Then open `http://<your-pi-host-or-ip>:8080`. Use `"remote": {"port": 80}` for another port. Switching it on or off is picked up within a few seconds.
+
+A choice made on the page goes on top of `config.json`, which is left as it is. It lasts until the next set time of that setting (with `"brightness": {"07:00": 0.2, "23:00": 0}`, a brightness picked at 22:00 lasts until 23:00), or until *Back to config* is pressed. Without set times it lasts until *Back to config*.
+
+There is no login: anyone on the same network can open the page, so don't make the port reachable from the internet.
+
+The page runs as its own service (`ledmatrix-remote`), log: `journalctl -u ledmatrix-remote -f`. After updating from a version without the remote, run `bash install.sh` once to add it.
 
 <a id="mode-settings"></a>
 ## Mode settings
