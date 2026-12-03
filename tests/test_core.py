@@ -2,8 +2,10 @@
 
 import contextlib
 import io
+import json
 import os
 import sys
+import tempfile
 import unittest
 from datetime import datetime
 
@@ -71,6 +73,75 @@ class TimesTest(unittest.TestCase):
         self.assertEqual(active["mode_settings"], {"clock": {"x": 1}})
         self.assertEqual(conf["mode_settings"]["ntfy-sh"], "abc")
         self.assertNotIn("mode_settings", config.active({"mode_settings": [1]}, at("12:00")))
+
+
+class OverrideTest(unittest.TestCase):
+    CONF = {"mode": "clock", "brightness": {"07:00": 0.2, "23:00": 0}}
+
+    @staticmethod
+    def since(hhmm, value):
+        return {"value": value, "since": at(hhmm).isoformat()}
+
+    def test_goes_on_top_of_the_config(self):
+        override = {"mode": self.since("22:00", "collision"), "brightness": self.since("22:00", 0.5)}
+        active = config.active(self.CONF, at("22:30"), override)
+        self.assertEqual(active["mode"], "collision")
+        self.assertEqual(active["brightness"], 0.5)
+
+    def test_lasts_until_the_next_set_time(self):
+        override = {"brightness": self.since("22:00", 0.5)}
+        self.assertEqual(config.active(self.CONF, at("22:59"), override)["brightness"], 0.5)
+        self.assertEqual(config.active(self.CONF, at("23:00"), override)["brightness"], 0)
+
+    def test_lasts_past_midnight_until_the_next_set_time(self):
+        override = {"brightness": self.since("23:30", 0.05)}
+        day_later = datetime(2026, 1, 2, 6, 59)
+        self.assertEqual(config.active(self.CONF, day_later, override)["brightness"], 0.05)
+        self.assertEqual(config.active(self.CONF, day_later.replace(hour=7, minute=0), override)["brightness"], 0.2)
+
+    def test_stays_without_set_times(self):
+        override = {"mode": self.since("12:00", "collision")}
+        self.assertEqual(config.active(self.CONF, datetime(2026, 3, 1), override)["mode"], "collision")
+
+    def test_mode_stays_while_a_list_of_modes_switches(self):
+        conf = {"mode": ["a", "b"], "switch_every": "30s"}
+        override = {"mode": self.since("12:00", "clock")}
+        self.assertEqual(config.active(conf, at("18:00"), override)["mode"], "clock")
+
+    def test_each_key_follows_its_own_times(self):
+        override = {"mode": self.since("22:00", "collision"), "brightness": self.since("22:00", 0.5)}
+        self.assertEqual(config.overridden(self.CONF, override, at("23:30")), {"mode": "collision"})
+
+    def test_invalid_entries_are_ignored(self):
+        for override in ({"brightness": 0.5}, {"brightness": {"value": 0.5}},
+                         {"brightness": {"value": "x", "since": at("12:00").isoformat()}},
+                         {"brightness": {"value": True, "since": at("12:00").isoformat()}},
+                         {"mode": {"value": 3, "since": at("12:00").isoformat()}},
+                         {"brightness": {"value": 0.5, "since": "yesterday"}},
+                         {"switch_every": self.since("12:00", "1s")}):
+            self.assertEqual(config.overridden(self.CONF, override, at("12:30")), {}, override)
+
+    def test_save_and_clear(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "config.json")
+            with open(path, "w") as f:
+                json.dump(self.CONF, f)
+            self.assertEqual(config.current(path, at("12:00"))["brightness"], 0.2)
+            config.save_override({"brightness": 0}, path, at("12:00"))
+            config.save_override({"mode": "collision"}, path, at("12:05"))
+            active = config.current(path, at("12:30"))
+            self.assertEqual((active["mode"], active["brightness"]), ("collision", 0))
+            config.save_override(None, path)
+            active = config.current(path, at("12:30"))
+            self.assertEqual((active["mode"], active["brightness"]), ("clock", 0.2))
+            self.assertEqual(sorted(os.listdir(directory)), ["config.json", "override.json"])
+
+    def test_unreadable_file_means_no_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "config.json")
+            with open(os.path.join(directory, "override.json"), "w") as f:
+                f.write("{not json")
+            self.assertEqual(config.load_override(path), {})
 
 
 class UpgradeTest(unittest.TestCase):

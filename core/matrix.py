@@ -21,7 +21,7 @@ from .color import BLACK
 WIDTH = 8
 HEIGHT = 8
 COUNT = WIDTH * HEIGHT
-CONFIG_CHECK_INTERVAL = 5  # seconds between checks for a brightness change
+CONFIG_CHECK_INTERVAL = 1  # seconds between checks for a brightness change
 FADE_SECONDS = 1.0  # fade in on start and on brightness changes
 FADE_OUT_SECONDS = 0.5  # fade out on exit, e.g. when switching modes
 FADE_STEPS_PER_SECOND = 30
@@ -68,7 +68,7 @@ class Matrix:
     def __init__(self):
         self.mode = _mode_name()
         self._config_path = config_module.path()
-        config = config_module.active(config_module.load(self._config_path))
+        config = config_module.current(self._config_path)
 
         # This mode's own settings: config["mode_settings"][<mode name>]
         self.settings = config.get("mode_settings", {}).get(self.mode, {})
@@ -227,7 +227,7 @@ class Matrix:
             return
         self._next_config_check = now + CONFIG_CHECK_INTERVAL
         try:
-            brightness = config_module.brightness(config_module.active(config_module.load(self._config_path)))
+            brightness = config_module.brightness(config_module.current(self._config_path))
         except (OSError, ValueError):
             return  # config is being edited or unreadable; keep the current brightness
         if brightness != self.brightness:
