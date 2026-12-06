@@ -98,11 +98,89 @@ def save_override(changes, config_path=None, now=None):
         override = load_override(config_path)
         for key, value in changes.items():
             override[key] = {"value": value, "since": since}
+    _write_json(target, override)
+
+
+def drop_override(keys, config_path=None):
+    """Forget the remote's choice for these keys, so the config applies to them again."""
+    override = load_override(config_path)
+    if any(key in override for key in keys):
+        _write_json(override_path(config_path), {k: v for k, v in override.items() if k not in keys})
+
+
+def _write_json(target, data, **options):
     # Write to a temporary file first, so a reader never sees half a file
     temporary = f"{target}.tmp"
     with open(temporary, "w") as f:
-        json.dump(override, f)
+        json.dump(data, f, **options)
     os.replace(temporary, target)
+
+
+def save(config, config_path=None):
+    """Write config.json. Raises ValueError with what is wrong if the config is not valid."""
+    found = problems(config)
+    if found:
+        raise ValueError("; ".join(found))
+    _write_json(config_path or path(), config, indent=2)
+
+
+def problems(config):
+    """What is wrong with a config, as a list of messages. Empty means it can be saved."""
+    if not isinstance(config, dict):
+        return ["the config must be an object"]
+    modes = available_modes()
+
+    def number(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+    def mode_names(value):
+        return isinstance(value, list) and all(isinstance(name, str) for name in value)
+
+    def mode(value):
+        if value == "all":
+            return True
+        if isinstance(value, str):
+            return value in modes
+        return mode_names(value) and value and all(name in modes for name in value)
+
+    checks = {
+        "mode": (mode, 'a mode name, a list of mode names or "all"'),
+        "skip_modes": (mode_names, "a list of mode names"),
+        "brightness": (lambda value: number(value) and 0 <= value <= 1, "a number from 0 to 1"),
+        "switch_every": (lambda value: isinstance(value, str) and re.fullmatch(r"[1-9]\d*[smh]", value),
+                         'a value like "30s", "30m" or "2h"'),
+        "shuffle": (lambda value: isinstance(value, bool), "true or false"),
+    }
+    found = []
+    for key, (valid, expected) in checks.items():
+        if key not in config:
+            continue
+        value = config[key]
+        if isinstance(value, dict):
+            if not value:
+                found.append(f"{key} has no times")
+            for time, timed in value.items():
+                if _minutes(time) is None:
+                    found.append(f"{key} has an invalid time {time!r} (use HH:MM)")
+                elif not valid(timed):
+                    found.append(f"{key} at {time} must be {expected}")
+        elif not valid(value):
+            found.append(f"{key} must be {expected}")
+
+    display = config.get("display", {})
+    if not isinstance(display, dict):
+        found.append("display must be an object")
+    else:
+        if display.get("rotate", 0) not in (0, 90, 180, 270) or isinstance(display.get("rotate"), bool):
+            found.append("display.rotate must be 0, 90, 180 or 270")
+        for key in ("flip_x", "flip_y"):
+            if not isinstance(display.get(key, False), bool):
+                found.append(f"display.{key} must be true or false")
+
+    settings = config.get("mode_settings", {})
+    if not isinstance(settings, dict) or not all(isinstance(value, dict) for value in settings.values()):
+        found.append("mode_settings must be an object with an object per mode")
+    return found
 
 
 def _last_change(times, now):

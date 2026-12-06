@@ -134,7 +134,7 @@ This uses the Pi's system time, so make sure the time zone is set (`sudo raspi-c
 <a id="remote"></a>
 ## Remote
 
-A web page to pick the mode and the brightness from a phone or laptop. It is off by default; switch it on in `config.json`:
+A web page to pick the mode and the brightness, and to change the settings, from a phone or laptop. It is off by default; switch it on in `config.json`:
 
 ```json
 {
@@ -146,7 +146,9 @@ Then open `http://<your-pi-host-or-ip>:8080`. Use `"remote": {"port": 80}` for a
 
 A choice made on the page goes on top of `config.json`, which is left as it is. It lasts until the next set time of that setting (with `"brightness": {"07:00": 0.2, "23:00": 0}`, a brightness picked at 22:00 lasts until 23:00), or until *Back to config* is pressed. Without set times it lasts until *Back to config*.
 
-There is no login: anyone on the same network can open the page, so don't make the port reachable from the internet.
+The *Settings* tab changes `config.json` itself: the mode or modes that take turns, brightness, set times, display orientation and mode settings. Nothing is written until *Save* is pressed, and a config with a mistake in it is refused with a message that says what is wrong. Anything the form has no field for can be edited under *All settings as JSON*. Saving rewrites `config.json` with its own formatting.
+
+There is no login: anyone on the same network can open the page and change the settings, so don't make the port reachable from the internet.
 
 The page runs as its own service (`ledmatrix-remote`), log: `journalctl -u ledmatrix-remote -f`. After updating from a version without the remote, run `bash install.sh` once to add it.
 

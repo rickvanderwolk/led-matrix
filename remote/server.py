@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-Web page to pick the mode and the brightness from a phone or laptop.
+Web page to pick the mode and the brightness, and to edit the config, from a phone or laptop.
 
 Runs as its own service next to main.py and never touches the LEDs: it only writes
-override.json, which main.py and the running mode pick up like any config change.
+override.json and config.json, which main.py and the running mode pick up like any change.
 It listens only while "remote" is set in config.json, so it is off by default.
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -22,7 +23,8 @@ from core import config  # noqa: E402
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")
 DEFAULT_PORT = 8080
 CHECK_INTERVAL = 5  # seconds between checks whether "remote" changed in the config
-MAX_BODY = 1000  # bytes; requests are tiny
+MAX_BODY = 1000  # bytes; choices are tiny
+MAX_CONFIG = 100_000  # bytes; a whole config
 
 
 def state():
@@ -51,6 +53,40 @@ def changes(body):
     return body
 
 
+def config_version():
+    """Fingerprint of config.json as it is on disk, to notice edits made elsewhere."""
+    try:
+        with open(config.path(), "rb") as f:
+            return hashlib.sha1(f.read()).hexdigest()
+    except OSError:
+        return ""
+
+
+def editable():
+    """What the settings form shows: config.json itself, without the remote's choices."""
+    return {
+        "config": config.upgrade(config.load()),
+        "version": config_version(),
+        "modes": config.available_modes(),
+    }
+
+
+def save_config(body):
+    """Replace config.json with the config in a request body. Raises ValueError if it can't."""
+    if not isinstance(body, dict) or "config" not in body:
+        raise ValueError('use {"config": {...}, "version": "..."}')
+    if body.get("version") != config_version():
+        raise Conflict("config.json was changed somewhere else; reload first")
+    before = config.upgrade(config.load())
+    config.save(body["config"])
+    # A choice made on the page would hide a setting that was just changed; let the config apply
+    config.drop_override([key for key in config.OVERRIDE_KEYS if before.get(key) != body["config"].get(key)])
+
+
+class Conflict(ValueError):
+    pass
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/":
@@ -58,6 +94,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, f.read(), "text/html; charset=utf-8")
         elif self.path == "/state":
             self._send_state()
+        elif self.path == "/config":
+            self._send_json(editable)
         else:
             self._send(404, b"Not found", "text/plain")
 
@@ -67,22 +105,32 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(415, b"Use Content-Type: application/json", "text/plain")
         try:
             length = int(self.headers.get("Content-Length", 0))
-            if not 0 <= length <= MAX_BODY:
+            if not 0 <= length <= (MAX_CONFIG if self.path == "/config" else MAX_BODY):
                 raise ValueError("request too large")
             body = json.loads(self.rfile.read(length) or b"{}")
             if self.path == "/set":
                 config.save_override(changes(body))
             elif self.path == "/reset":
                 config.save_override(None)
+            elif self.path == "/config":
+                save_config(body)
+                return self._send_json(editable)
             else:
                 return self._send(404, b"Not found", "text/plain")
+        except Conflict as e:
+            return self._send(409, str(e).encode(), "text/plain")
         except ValueError as e:
             return self._send(400, str(e).encode(), "text/plain")
+        except OSError as e:
+            return self._send(500, f"Could not write: {e}".encode(), "text/plain")
         self._send_state()
 
     def _send_state(self):
+        self._send_json(state)
+
+    def _send_json(self, content):
         try:
-            body = json.dumps(state()).encode()
+            body = json.dumps(content()).encode()
         except (OSError, ValueError) as e:
             return self._send(500, f"Could not read config: {e}".encode(), "text/plain")
         self._send(200, body, "application/json")

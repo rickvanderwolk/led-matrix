@@ -144,6 +144,55 @@ class OverrideTest(unittest.TestCase):
             self.assertEqual(config.load_override(path), {})
 
 
+class SaveTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = os.path.join(directory.name, "config.json")
+
+    def test_valid_config_is_written(self):
+        conf = {
+            "mode": {"07:00": "clock", "18:00": ["clock", "collision"], "22:00": "all"},
+            "brightness": {"07:00": 0.2, "23:00": 0},
+            "switch_every": "15m",
+            "shuffle": True,
+            "skip_modes": ["clock"],
+            "display": {"rotate": 90, "flip_x": True},
+            "mode_settings": {"ntfy-sh": {"topic": "abc"}},
+            "something_else": 1,
+        }
+        self.assertEqual(config.problems(conf), [])
+        config.save(conf, self.path)
+        self.assertEqual(config.load(self.path), conf)
+
+    def test_invalid_config_is_not_written(self):
+        for conf in (
+            [],
+            {"mode": "no-such-mode"},
+            {"mode": []},
+            {"mode": {"7 o'clock": "clock"}},
+            {"mode": {}},
+            {"brightness": 2},
+            {"brightness": {"07:00": "bright"}},
+            {"switch_every": "0m"},
+            {"shuffle": "yes"},
+            {"skip_modes": "clock"},
+            {"display": {"rotate": 45}},
+            {"display": {"flip_x": 1}},
+            {"mode_settings": {"clock": 1}},
+        ):
+            with self.subTest(conf=conf):
+                self.assertTrue(config.problems(conf))
+                with self.assertRaises(ValueError):
+                    config.save(conf, self.path)
+                self.assertFalse(os.path.exists(self.path))
+
+    def test_drop_override_forgets_only_those_keys(self):
+        config.save_override({"mode": "clock", "brightness": 0}, self.path)
+        config.drop_override(["mode"], self.path)
+        self.assertEqual(sorted(config.load_override(self.path)), ["brightness"])
+
+
 class UpgradeTest(unittest.TestCase):
     OLD = {
         "selected_mode": "clock",
