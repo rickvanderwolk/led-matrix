@@ -94,9 +94,11 @@ def work_forever(path, duration, tries, variation, out):
     gallery = art.Gallery(path, duration=duration)
     doodler = Studio(gallery, random.Random(), tries=tries, variation=variation)
     print(f"Doodler: gallery in {path} ({len(gallery.works)} works)", flush=True)
+    hurry = not gallery.works  # nothing to show yet: the first work should be there in seconds
     while True:
         # Judge for at most about half the showing time, so a slow Pi is ready in time
-        work = doodler.make(pause=check_parent, budget=duration * 0.5)
+        work = doodler.make(pause=check_parent, budget=0.1 if hurry else duration * 0.5)
+        hurry = False
         while work is not None:  # wait until the current artwork makes room
             try:
                 out.put((work.to_dict(), gallery.taste.describe()), timeout=5)

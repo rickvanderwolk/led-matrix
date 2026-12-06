@@ -93,47 +93,66 @@ else:
     fate.use(fate.Fate(FATE_PATH, first_day=plan_day(start)))
 
 
-def code_version():
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def code_version(names=("life.py", "fate.py", "days.py", "neighbours.py")):
     """The cache is only valid for the code that made it."""
     digest = hashlib.sha1()
-    for name in ("life.py", "fate.py", "days.py", "neighbours.py"):
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name), "rb") as f:
+    for name in names:
+        with open(os.path.join(HERE, name), "rb") as f:
             digest.update(f.read())
     return digest.hexdigest()
 
 
+def day_version():
+    """A planned day in the cache also depends on the rest of the mode and on where it stands."""
+    names = sorted(name for name in os.listdir(HERE) if name.endswith(".py"))
+    return code_version(names), LATITUDE, LONGITUDE
+
+
 def load_building(day):
-    """The building as it was on its last cached day (or newly built), played up to day."""
+    """
+    The building as it was on its last cached day (or newly built), to be played up to day.
+    With it comes the plan for day, if the cache has that: planning a day takes a slow Pi a
+    while, and a mode that takes turns with others starts many times a day.
+    """
     version = code_version()
     try:
         with open(CACHE_PATH, "rb") as f:
             cached = pickle.load(f)
         if cached["version"] == version and cached["building"].day <= day:
-            return cached["building"], version
+            planned = cached.get("today")
+            if not (planned and planned.day == day and cached.get("day_version") == day_version()):
+                planned = None
+            return cached["building"], version, planned
     except (OSError, pickle.UnpicklingError, EOFError, KeyError, AttributeError, ImportError):
         pass
-    return life.Building(SEED), version
+    return life.Building(SEED), version, None
 
 
-def save_building(building, version):
+def save_building(building, version, planned=None):
     """Write the cache next to the config (only in real time, never for a preview)."""
     if not fate._current or not fate._current.write:
         return
     try:
         temporary = CACHE_PATH + ".tmp"
         with open(temporary, "wb") as f:
-            pickle.dump({"version": version, "building": building}, f)
+            # One file, so the plan keeps pointing at the people in this building
+            pickle.dump({"version": version, "building": building,
+                         "today": planned, "day_version": day_version()}, f)
         os.replace(temporary, CACHE_PATH)
     except OSError as e:
         print(f"Could not write {CACHE_PATH}: {e}")
 
 
-building, version = load_building(plan_day(start))
+building, version, today = load_building(plan_day(start))
 seen = len(building.events)
-days.catch_up(building, plan_day(start))  # history up to today, and the last two weeks in everyone's mind
-save_building(building, version)
+if today is None:
+    days.catch_up(building, plan_day(start))  # history up to today, and the last two weeks in everyone's mind
+    today = Today(building, plan_day(start), None)
+    save_building(building, version, today)
 building.events_seen = seen if seen < len(building.events) and seen > 0 else len(building.events)
-today = Today(building, plan_day(start), None)
 
 if JOURNAL != "off":
     print(f"Flat (seed {SEED}), built in {life.BUILT.year}: {len(building.households())} households, "
@@ -158,7 +177,7 @@ def prepare(day, lived):
     building.minds_day = lived.day
     days.catch_up(building, day)
     tomorrow = Today(building, day, None)
-    save_building(building, version)
+    save_building(building, version, tomorrow)
 
 
 for frame in matrix.frames(fps=FPS):
