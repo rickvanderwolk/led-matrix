@@ -13,9 +13,11 @@ For now the formulas come from chance and small mutations; a language model that
 writes them is the next step.
 """
 
+import json
 import multiprocessing
 import os
 import queue
+import random
 import sys
 import time
 
@@ -55,8 +57,21 @@ def to_leds(pixels):
     return [(int(r * 255), int(g * 255), int(b * 255)) for r, g, b in pixels]
 
 
+def from_gallery():
+    """A work from the gallery to open with, so the lights are on while the first new one is made."""
+    try:
+        with open(GALLERY_PATH) as f:
+            return art.Artwork.from_dict(random.choice(json.load(f)["works"]))
+    except Exception:  # no gallery yet, or one the brain will report on; wait for the first new work
+        return None
+
+
 current = previous = None  # runs: an artwork being drawn
 started = previous_started = 0.0
+opening = from_gallery()
+if opening is not None:
+    print(f"Opening with #{opening.number} from the gallery: {opening}")
+    current, started = opening.run(DURATION), time.monotonic()
 
 for frame in matrix.frames(fps=FPS):
     now = time.monotonic()
