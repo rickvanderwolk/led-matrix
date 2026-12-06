@@ -1608,34 +1608,9 @@ class World:
         self.motes = [m for m in self.motes if m.frame < m.frames and -2 < m.x < W + 1 and -2 < m.y < H + 1]
 
 
-# The LEDs only have whole steps, and at a low brightness a dark color has just a few of them:
-# round to the nearest step instead of always down, so dim colors keep their shade.
-# The brightness can change while running (set times in the config), so the table is rebuilt then.
-_steps = {}
-
-
-def step_values(brightness):
-    """The value to send for each step the LED receives after the library dims it."""
-    if brightness not in _steps:
-        values = []
-        for step in range(int(255 * brightness) + 1):
-            value = int(step / brightness)
-            while value < 255 and int(value * brightness) < step:
-                value += 1
-            values.append(value)
-        _steps.clear()
-        _steps[brightness] = values
-    return _steps[brightness]
-
-
 def show(canvas):
-    brightness = matrix.brightness
-    if brightness <= 0:
-        return  # the LEDs are off; nothing to round
-    values = step_values(brightness)
-    top = len(values) - 1
     for i, color in enumerate(canvas):
-        matrix[i] = tuple(values[min(top, int(c * brightness + 0.5))] for c in color)
+        matrix[i] = tuple(color)
 
 
 world = World()

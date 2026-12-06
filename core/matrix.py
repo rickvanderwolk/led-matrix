@@ -35,6 +35,24 @@ def _mode_name():
     return os.path.basename(os.path.dirname(os.path.abspath(main_file))) if main_file else None
 
 
+def _dim(color, level):
+    """
+    A color as the LEDs get it at a brightness level from 0 to 1.
+
+    The LEDs only take whole steps, and at a low brightness there are few of them. Rounding
+    to the nearest step (the LED library always rounds down) keeps the color closer, and a
+    pixel that is on keeps its strongest channel lit, so dark colors don't drop out.
+    """
+    if level <= 0:
+        return BLACK
+    dimmed = [min(255, int(c * level + 0.5)) if c > 0 else 0 for c in color]
+    if not any(dimmed):
+        top = max(color)
+        if top > 0:
+            dimmed = [1 if c == top else 0 for c in color]
+    return tuple(dimmed)
+
+
 def _build_map(display):
     """Lookup table: physical LED index -> canvas index. None when nothing is transformed."""
     rotate = display.get("rotate", 0)
@@ -64,6 +82,7 @@ class Matrix:
     width = WIDTH
     height = HEIGHT
     count = COUNT
+    level = 0.0  # the brightness the LEDs show right now, on its way to brightness during a fade
 
     def __init__(self):
         self.mode = _mode_name()
@@ -81,9 +100,10 @@ class Matrix:
         self._next_config_check = time.monotonic() + CONFIG_CHECK_INTERVAL
         self._fade_id = 0  # bumped to cancel a running fade
 
-        # Start dark and fade in on the first frame
+        # Start dark and fade in on the first frame. The LEDs themselves stay at full
+        # brightness: dimming happens here (see _dim), not in the LED library.
         self.brightness = config_module.brightness(config)
-        self.pixels = neopixel.NeoPixel(board.D18, COUNT, brightness=0, auto_write=False)
+        self.pixels = neopixel.NeoPixel(board.D18, COUNT, brightness=1.0, auto_write=False)
         self._started = False
 
         # Signal handlers can only be installed from the main thread (the visualizer runs
@@ -141,9 +161,8 @@ class Matrix:
             frame = list(self._canvas) if self._map is None else [self._canvas[i] for i in self._map]
 
             if frame != self._shown:
-                self.pixels[:] = frame
-                self.pixels.show()
                 self._shown = frame
+                self._write()
 
             if not self._started:
                 self._started = True
@@ -174,19 +193,25 @@ class Matrix:
         """Fade out and switch all LEDs off (also happens automatically on exit)."""
         self._fade_id += 1
         try:
-            start = self.pixels.brightness
+            start = self.level
             steps = int(FADE_OUT_SECONDS * FADE_STEPS_PER_SECOND)
             for step in range(1, steps + 1):
                 with self._lock:
-                    self.pixels.brightness = start * (1 - step / steps)
-                    self.pixels.show()
+                    self._write(start * (1 - step / steps))
                 time.sleep(FADE_OUT_SECONDS / steps)
             with self._lock:
-                self.pixels.fill(BLACK)
-                self.pixels.show()
                 self._shown = None
+                self._write(0)
         except Exception:
             pass
+
+    def _write(self, level=None):
+        """Send the last shown frame to the LEDs, dimmed to level (default: the current one)."""
+        if level is not None:
+            Matrix.level = self.level = level
+        frame = self._shown or [BLACK] * COUNT
+        self.pixels[:] = [_dim(color, self.level) for color in frame]
+        self.pixels.show()
 
     def _shutdown(self):
         # A second stop signal (systemd and main.py can both send one) would cut the fade-out
@@ -206,7 +231,7 @@ class Matrix:
         """Fade the brightness to target in the background, replacing any running fade."""
         self._fade_id += 1
         fade_id = self._fade_id
-        start = self.pixels.brightness
+        start = self.level
         steps = max(1, int(seconds * FADE_STEPS_PER_SECOND))
 
         def run():
@@ -214,8 +239,7 @@ class Matrix:
                 with self._lock:
                     if fade_id != self._fade_id:
                         return
-                    self.pixels.brightness = start + (target - start) * step / steps
-                    self.pixels.show()
+                    self._write(start + (target - start) * step / steps)
                 time.sleep(seconds / steps)
 
         threading.Thread(target=run, daemon=True).start()

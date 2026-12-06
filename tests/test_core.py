@@ -17,7 +17,7 @@ sys.modules["board"] = mock_hardware
 sys.modules["neopixel"] = mock_hardware
 
 from core import config, mix, scale  # noqa: E402
-from core.matrix import _build_map  # noqa: E402
+from core.matrix import _build_map, _dim  # noqa: E402
 import main  # noqa: E402
 
 
@@ -231,6 +231,24 @@ class DisplayMapTest(unittest.TestCase):
 
     def test_invalid_rotate_is_ignored(self):
         self.assertIsNone(_build_map({"rotate": 45}))
+
+
+class DimTest(unittest.TestCase):
+    def test_rounds_to_the_nearest_step(self):
+        self.assertEqual(_dim((255, 100, 10), 0.05), (13, 5, 1))
+        self.assertEqual(_dim((255, 100, 8), 0.05), (13, 5, 0))
+        self.assertEqual(_dim((200, 100, 50), 1), (200, 100, 50))
+
+    def test_a_lit_pixel_stays_lit(self):
+        self.assertEqual(_dim((6, 3, 0), 0.05), (1, 0, 0))
+        self.assertEqual(_dim((4, 4, 0), 0.05), (1, 1, 0))
+
+    def test_off_and_black_stay_dark(self):
+        self.assertEqual(_dim((255, 255, 255), 0), (0, 0, 0))
+        self.assertEqual(_dim((0, 0, 0), 0.05), (0, 0, 0))
+
+    def test_takes_fractions_and_stays_in_range(self):
+        self.assertEqual(_dim((300.0, 127.5, 0.2), 1), (255, 128, 0))
 
 
 class UnknownModeTest(unittest.TestCase):
