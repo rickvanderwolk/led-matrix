@@ -47,7 +47,7 @@ class LEDMatrixVisualizer:
         self.brightness = 1.0
         # LED look: square pixels, colors as the real LEDs give them off (L toggles)
         self.led_look = True
-        self.hardware_brightness = 1.0  # brightness the mode set on the (mock) LEDs
+        self.hardware_brightness = 1.0  # brightness the matrix dims to
         self.raw_pixels = [(0, 0, 0)] * self.led_count
 
         # Font for status text (optional - may fail on some systems)
@@ -68,14 +68,14 @@ class LEDMatrixVisualizer:
 
     def _led_color(self, color):
         """
-        What a real LED would show: the library scales each channel by the brightness
-        and truncates to whole steps, the LED gives off that much light (linear), and a
-        screen needs that light gamma-encoded to look the same to the eye.
+        What a real LED would show: the matrix dims each channel to whole steps before
+        sending it, the LED gives off that much light (linear), and a screen needs that
+        light gamma-encoded to look the same to the eye.
         """
         out = []
-        top = max(1, int(255 * self.hardware_brightness))  # the brightest step the LED will show
+        top = max(1, int(255 * self.hardware_brightness + 0.5))  # the brightest step the LED will show
         for c in color:
-            level = int(c * self.hardware_brightness)  # what the LED actually receives
+            level = min(c, top)  # what the LED receives; it arrives dimmed already
             # Your eyes adjust to a dimmed matrix, so show its brightest step as full brightness
             out.append(int(255 * (level / top) ** (1 / 2.2) * self.brightness))
         return tuple(out)
