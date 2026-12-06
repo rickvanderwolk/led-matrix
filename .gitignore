@@ -10,3 +10,8 @@ __pycache__/
 venv/
 visualizer/venv/
 override.json*
+
+# flat mode: the building's fate and history cache, next to config.json
+flat-*.fate
+flat-*.cache
+flat-*.cache.tmp

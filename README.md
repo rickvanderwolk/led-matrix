@@ -52,11 +52,15 @@ You're all set, the LED matrix will start automatically.
 
 - [clock](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/clock) - 4-quadrant clock with Pomodoro timer
 - [collision](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/collision) - Colorful particle collisions with mixed color explosions
+- [doodler](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/doodler) - Keeps making new moving artworks (fields, growth, particles) from small formulas, and keeps the best
 - [evolving-square](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/evolving-square) - Randomly evolving colored pixels
+- [flat](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/flat) - An apartment building whose windows follow the lives of its residents, on the real clock
 - [led-sort](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/led-sort) - Visualize sorting algorithms
+- [microcosm](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/microcosm) - A tiny living world with seasons, weather, rabbits and foxes
 - [ntfy-sh](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/ntfy-sh) - Remote control via ntfy.sh
 - [pathfinder](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/pathfinder) - Pathfinding algorithm visualization
 - [pixels-fighting](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/pixels-fighting) - Color battle simulation
+- [terrarium](https://github.com/rickvanderwolk/led-matrix/tree/main/modes/terrarium) - A side view of a living landscape with sky, weather and animals
 
 <a id="change-mode"></a>
 ## Change mode
